@@ -20,6 +20,10 @@ func QueryWhois(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "domain parameter is required"})
 		return
 	}
+	if _, err := services.ValidateDomainName(domain); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 
 	var info *services.WhoisInfo
 	var err error
@@ -53,6 +57,10 @@ func QueryICP(c *gin.Context) {
 	domain := c.Query("domain")
 	if domain == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "domain parameter is required"})
+		return
+	}
+	if _, err := services.ValidateDomainName(domain); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -172,8 +180,7 @@ func queryDomainWhois(domain *models.Domain) (*services.WhoisInfo, error) {
 
 	useDigitalPlat := services.IsDigitalPlatDomain(domain.Name)
 	if !useDigitalPlat && domain.Registrar != "" {
-		var registrar models.Registrar
-		if err := database.DB.Where("name = ?", domain.Registrar).First(&registrar).Error; err == nil && registrar.Type == "digitalplat" {
+		if registrar := lookupRegistrar(domain.Registrar, domain.UserID); registrar != nil && registrar.Type == "digitalplat" {
 			useDigitalPlat = true
 		}
 	}
@@ -233,6 +240,48 @@ func refreshICPForDomain(domain *models.Domain) error {
 	return nil
 }
 
+// tldOf returns the last label of a domain name ("" when there is none).
+func tldOf(domain string) string {
+	parts := strings.Split(domain, ".")
+	if len(parts) >= 2 {
+		return parts[len(parts)-1]
+	}
+	return ""
+}
+
+// resolveRenewalPrice queries the registrar API first and falls back to the
+// built-in reference price table. It returns the price (0 when unavailable),
+// its source ("registrar"/"fallback") and a user-facing error message.
+func resolveRenewalPrice(domainName string, registrar *models.Registrar) (float64, string, string) {
+	if registrar != nil {
+		result, err := services.QueryRenewalPrice(domainName, *registrar)
+		if err == nil && result.Error == "" && result.Price > 0 {
+			return result.Price, result.Source, ""
+		}
+		if result != nil {
+			log.Printf("registrar price query failed for %s: %v (error: %s)", domainName, err, result.Error)
+		} else {
+			log.Printf("registrar price query failed for %s: %v", domainName, err)
+		}
+	}
+	if price := services.LowestFallbackRenewPrice(tldOf(domainName)); price > 0 {
+		return price, "fallback", ""
+	}
+	return 0, "", "no price data available"
+}
+
+// lookupRegistrar returns the current user's registrar with the given name.
+func lookupRegistrar(name string, userID uint) *models.Registrar {
+	if name == "" {
+		return nil
+	}
+	var registrar models.Registrar
+	if err := database.DB.Where("name = ? AND user_id = ?", name, userID).First(&registrar).Error; err != nil {
+		return nil
+	}
+	return &registrar
+}
+
 func QueryRenewalPrice(c *gin.Context) {
 	userID := c.MustGet("user_id").(uint)
 	id := c.Param("id")
@@ -243,59 +292,24 @@ func QueryRenewalPrice(c *gin.Context) {
 		return
 	}
 
-	// Try registrar API first
-	if domain.Registrar != "" {
-		var registrar models.Registrar
-		if err := database.DB.Where("name = ?", domain.Registrar).First(&registrar).Error; err == nil {
-			result, err := services.QueryRenewalPrice(domain.Name, registrar)
-			if err == nil && result.Error == "" && result.Price > 0 {
-				domain.RenewalPrice = result.Price
-				domain.PriceSource = result.Source
-				database.DB.Save(&domain)
-				c.JSON(http.StatusOK, result)
-				return
-			}
-			if result != nil {
-				log.Printf("registrar price query failed for %s: %v (error: %s)", domain.Name, err, result.Error)
-			} else {
-				log.Printf("registrar price query failed for %s: %v", domain.Name, err)
-			}
-		}
-	}
-
-	// Fallback: use built-in reference price data (already in CNY), pick the
-	// lowest renewal price.
-
-	parts := strings.Split(domain.Name, ".")
-	tld := ""
-	if len(parts) >= 2 {
-		tld = parts[len(parts)-1]
-	}
-	fallbackPrices := services.GetFallbackPrices(tld)
-	lowestPrice := 0.0
-	for _, p := range fallbackPrices {
-		if lowestPrice == 0 || p.RenewPrice < lowestPrice {
-			lowestPrice = p.RenewPrice
-		}
-	}
-
-	if lowestPrice > 0 {
-		price := lowestPrice
-		domain.RenewalPrice = price
-		domain.PriceSource = "fallback"
-		database.DB.Save(&domain)
+	price, source, errMsg := resolveRenewalPrice(domain.Name, lookupRegistrar(domain.Registrar, userID))
+	if price <= 0 {
 		c.JSON(http.StatusOK, &services.RenewalPriceResult{
-			Domain:   domain.Name,
-			Price:    price,
-			Currency: "CNY",
-			Source:   "fallback",
+			Domain: domain.Name,
+			Error:  errMsg,
 		})
 		return
 	}
 
+	domain.RenewalPrice = price
+	domain.PriceSource = source
+	database.DB.Save(&domain)
+
 	c.JSON(http.StatusOK, &services.RenewalPriceResult{
-		Domain: domain.Name,
-		Error:  "no price data available",
+		Domain:   domain.Name,
+		Price:    price,
+		Currency: "CNY",
+		Source:   source,
 	})
 }
 
@@ -351,65 +365,35 @@ func BatchQueryRenewalPrice(c *gin.Context) {
 
 			r := result{ID: dom.ID, Name: dom.Name}
 
-			// Try registrar API first
-			if dom.Registrar != "" {
-				cacheMu.Lock()
-				reg, ok := registrarCache[dom.Registrar]
-				if !ok {
-					if err := database.DB.Where("name = ?", dom.Registrar).First(&reg).Error; err == nil {
-						registrarCache[dom.Registrar] = reg
-						ok = true
-					}
+			// Look up (and cache) the registrar owning this domain.
+			cacheMu.Lock()
+			reg, cached := registrarCache[dom.Registrar]
+			if !cached {
+				if found := lookupRegistrar(dom.Registrar, userID); found != nil {
+					reg = *found
+					registrarCache[dom.Registrar] = reg
+					cached = true
 				}
-				cacheMu.Unlock()
+			}
+			cacheMu.Unlock()
 
-				if ok {
-					priceResult, err := services.QueryRenewalPrice(dom.Name, reg)
-					if err == nil && priceResult.Error == "" && priceResult.Price > 0 {
-						r.Price = priceResult.Price
-						r.Source = priceResult.Source
-						writeMu.Lock()
-						database.DB.Model(&dom).Updates(map[string]interface{}{
-							"renewal_price": priceResult.Price,
-							"price_source":  priceResult.Source,
-						})
-						writeMu.Unlock()
-						results[idx] = r
-						return
-					}
-					if priceResult != nil {
-						log.Printf("batch price query failed for %s: %v (error: %s)", dom.Name, err, priceResult.Error)
-					} else {
-						log.Printf("batch price query failed for %s: %v", dom.Name, err)
-					}
-				}
+			var registrar *models.Registrar
+			if cached {
+				registrar = &reg
 			}
 
-			// Fallback: built-in reference price data (already in CNY)
-			parts := strings.Split(dom.Name, ".")
-			tld := ""
-			if len(parts) >= 2 {
-				tld = parts[len(parts)-1]
-			}
-			fallbackPrices := services.GetFallbackPrices(tld)
-			lowestPrice := 0.0
-			for _, p := range fallbackPrices {
-				if lowestPrice == 0 || p.RenewPrice < lowestPrice {
-					lowestPrice = p.RenewPrice
-				}
-			}
-			if lowestPrice > 0 {
-				price := lowestPrice
+			price, source, errMsg := resolveRenewalPrice(dom.Name, registrar)
+			if price <= 0 {
+				r.Error = errMsg
+			} else {
 				r.Price = price
-				r.Source = "fallback"
+				r.Source = source
 				writeMu.Lock()
 				database.DB.Model(&dom).Updates(map[string]interface{}{
 					"renewal_price": price,
-					"price_source":  "fallback",
+					"price_source":  source,
 				})
 				writeMu.Unlock()
-			} else {
-				r.Error = "no price data available"
 			}
 			results[idx] = r
 		}(i, d)

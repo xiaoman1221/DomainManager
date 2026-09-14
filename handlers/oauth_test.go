@@ -7,6 +7,7 @@ import (
 
 	"DomainManager/config"
 	"DomainManager/database"
+	"DomainManager/models"
 	"DomainManager/services"
 )
 
@@ -68,6 +69,47 @@ func TestFindOrCreateOauthUser(t *testing.T) {
 	}
 	if u3.ID == u1.ID {
 		t.Fatal("different provider should map to a different user")
+	}
+}
+
+func TestFindOrCreateOauthUserAfterAccountDeletion(t *testing.T) {
+	config.AppConfig = &config.Config{
+		DBPath: filepath.Join(t.TempDir(), "test.db"),
+		JWTKey: "test-jwt-key",
+	}
+	database.Init()
+	t.Cleanup(func() {
+		if sqlDB, err := database.DB.DB(); err == nil {
+			sqlDB.Close()
+		}
+	})
+
+	info := &services.OauthGoProfile{Type: "qq", OpenID: "55555", Nickname: "张三"}
+	u1, err := findOrCreateOauthUser(info)
+	if err != nil {
+		t.Fatalf("findOrCreateOauthUser() error = %v", err)
+	}
+
+	// Hard-delete the account, leaving the third-party binding behind.
+	if err := database.DB.Unscoped().Delete(&models.User{}, u1.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// The stale binding must not lock the identity out: the same username is
+	// free again and a fresh account gets created.
+	u2, err := findOrCreateOauthUser(info)
+	if err != nil {
+		t.Fatalf("login after account deletion failed: %v", err)
+	}
+	if u2.ID == u1.ID {
+		t.Fatalf("expected a fresh account, got the deleted id %d", u1.ID)
+	}
+
+	var count int64
+	database.DB.Model(&models.UserOAuthBinding{}).
+		Where("provider = ? AND openid = ?", "qq", "55555").Count(&count)
+	if count != 1 {
+		t.Fatalf("binding count = %d, want 1", count)
 	}
 }
 

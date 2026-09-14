@@ -10,7 +10,5 @@ export const changePassword = (data) => request.put('/settings/password', data)
 export const getUsers = () => request.get('/settings/users')
 export const updateUser = (id, data) => request.put(`/settings/users/${id}`, data)
 export const deleteUser = (id) => request.delete(`/settings/users/${id}`)
-export const updateUserRoleGroup = (id, data) => request.put(`/settings/users/${id}/role-group`, data)
-export const updateUserGroup = (id, data) => request.put(`/settings/users/${id}/user-group`, data)
 export const adminUpdatePassword = (id, data) => request.put(`/settings/users/${id}/password`, data)
 

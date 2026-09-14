@@ -35,7 +35,7 @@ const REGISTRAR_FIELD_DOCS = {
   huawei: '在华为云「我的凭证 → 访问密钥」中创建 AK/SK（Access Key ID / Secret Access Key）。',
   cloudflare: '在 Cloudflare「我的个人资料 → API 令牌」中获取 Global API Key，配合账号邮箱使用。',
   godaddy: '在 GoDaddy 开发者门户 developer.godaddy.com 创建 Production 环境 API Key / API Secret。',
-  namecheap: '在 Namecheap「账户设置 → API」中开启 API 并创建 API Key；ApiUser 填账户名，UserName 填需管理的账户（通常与 ApiUser 相同）。',
+  namecheap: '在 Namecheap「账户设置 → API」中开启 API 并创建 API Key，且需将本服务器的出口 IP 加入 API 白名单；ApiUser 填账户名，UserName 填需管理的账户（通常与 ApiUser 相同）。',
   namesilo: '在 NameSilo「Account → API Management」中创建 API Key。',
   dynadot: '在 Dynadot「My Account → API」中获取 API Key。',
   digitalplat: '在 DigitalPlat 控制台 dash.domain.digitalplat.org 的 API Keys 页面创建 API Key。',
@@ -157,9 +157,7 @@ export default function Registrars() {
     setImportLoading(true)
     try {
       const res = await api.importDomains({ registrar_id: importRegistrar.id, domains: importText.trim() })
-      if (res.error) {
-        notify('error', res.error)
-      } else if (res.imported === 0 && res.skipped === 0 && (res.refreshed || 0) === 0) {
+      if (res.imported === 0 && res.skipped === 0 && (res.refreshed || 0) === 0) {
         notify('warning', '未导入任何域名。支持自动导入的注册商：阿里云、腾讯云、华为云、Cloudflare、GoDaddy、Namecheap、NameSilo、Dynadot、Porkbun、AWS Route53、DigitalPlat。其他类型请手动输入域名列表。')
       } else {
         notify('success', res.message || `导入完成：新增 ${res.imported}，刷新 ${res.refreshed || 0}，跳过 ${res.skipped}`)

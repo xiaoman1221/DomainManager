@@ -136,7 +136,7 @@ export default function MainLayout() {
               <span className="uname" style={{ fontSize: 13, color: '#1c1917', fontWeight: 500 }}>
                 {user?.nickname || user?.username || '用户'}
               </span>
-              {user?.role === 'admin' && (
+              {user?.role_group === 'admin' && (
                 <span className="role-badge">管理员</span>
               )}
             </div>

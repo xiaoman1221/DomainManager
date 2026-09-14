@@ -36,9 +36,9 @@ func uaWhoisServer() string {
 // *.pp.ua subdomains share the pp.ua zone record, the base second-level domain
 // (pp.ua) is queried and the result is attributed to the requested subdomain.
 func QueryUaWhois(domain string) (*WhoisInfo, error) {
-	domain = strings.TrimSpace(strings.ToLower(domain))
-	if domain == "" {
-		return nil, fmt.Errorf("domain cannot be empty")
+	domain, err := ValidateDomainName(domain)
+	if err != nil {
+		return nil, err
 	}
 
 	query := domain
@@ -159,18 +159,14 @@ func parseUaWhois(domain, raw string) *WhoisInfo {
 	return info
 }
 
-// parseUaWhoisDate parses UANIC date strings such as "2008-01-01 10:35:38+02".
+// uaWhoisDateLayouts covers the date formats used by the UANIC whois records
+// (e.g. "2008-01-01 10:35:38+02").
+var uaWhoisDateLayouts = []string{
+	"2006-01-02 15:04:05-07",
+	"2006-01-02 15:04:05",
+	"2006-01-02",
+}
+
 func parseUaWhoisDate(s string) *time.Time {
-	s = strings.TrimSpace(s)
-	formats := []string{
-		"2006-01-02 15:04:05-07",
-		"2006-01-02 15:04:05",
-		"2006-01-02",
-	}
-	for _, f := range formats {
-		if t, err := time.Parse(f, s); err == nil {
-			return &t
-		}
-	}
-	return nil
+	return parseFirstTime(s, uaWhoisDateLayouts...)
 }

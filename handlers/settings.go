@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -97,12 +98,18 @@ func GetSystemInfo(c *gin.Context) {
 	})
 }
 
+// emailTaken reports whether another user already uses the email address.
+func emailTaken(email string, excludeUserID uint) bool {
+	var existing models.User
+	return database.DB.Where("email = ? AND id != ?", email, excludeUserID).First(&existing).Error == nil
+}
+
 func UpdateUserProfile(c *gin.Context) {
 	userID := c.MustGet("user_id").(uint)
 
 	var req struct {
-		Nickname string `json:"nickname"`
-		Email    string `json:"email"`
+		Nickname *string `json:"nickname"`
+		Email    string  `json:"email"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -115,13 +122,11 @@ func UpdateUserProfile(c *gin.Context) {
 		return
 	}
 
-	if req.Nickname != "" {
-		user.Nickname = req.Nickname
+	if req.Nickname != nil {
+		user.Nickname = *req.Nickname
 	}
 	if req.Email != "" {
-		// Check if email is already taken by another user
-		var existing models.User
-		if err := database.DB.Where("email = ? AND id != ?", req.Email, userID).First(&existing).Error; err == nil {
+		if emailTaken(req.Email, userID) {
 			c.JSON(http.StatusConflict, gin.H{"error": "email already exists"})
 			return
 		}
@@ -181,68 +186,18 @@ func ListAllUsers(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": users})
 }
 
-// UpdateUserRoleGroup changes a user's role group (admin / user).
-// PUT /api/settings/users/:id/role-group {"role_group": "admin"}
-func UpdateUserRoleGroup(c *gin.Context) {
-	id := c.Param("id")
-
-	var req struct {
-		RoleGroup string `json:"role_group" binding:"required"`
+// ensureNotLastAdmin rejects demoting or deleting the last remaining admin.
+// It is shared by UpdateUser (role-group changes) and DeleteUser.
+func ensureNotLastAdmin(user *models.User) error {
+	if user.RoleGroup != "admin" {
+		return nil
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
+	var adminCount int64
+	database.DB.Model(&models.User{}).Where("role_group = ?", "admin").Count(&adminCount)
+	if adminCount <= 1 {
+		return fmt.Errorf("不能移除最后一个管理员")
 	}
-	if req.RoleGroup != "admin" && req.RoleGroup != "user" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "role_group must be admin or user"})
-		return
-	}
-
-	var user models.User
-	if err := database.DB.First(&user, id).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
-		return
-	}
-
-	user.RoleGroup = req.RoleGroup
-	if err := database.DB.Save(&user).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update role group"})
-		return
-	}
-
-	c.JSON(http.StatusOK, user)
-}
-
-// UpdateUserGroup changes a user's user-group marker.
-// PUT /api/settings/users/:id/user-group {"user_group": "运维组"}
-func UpdateUserGroup(c *gin.Context) {
-	id := c.Param("id")
-
-	var req struct {
-		UserGroup string `json:"user_group"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	if len(req.UserGroup) > 64 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "user_group too long (max 64)"})
-		return
-	}
-
-	var user models.User
-	if err := database.DB.First(&user, id).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
-		return
-	}
-
-	user.UserGroup = req.UserGroup
-	if err := database.DB.Save(&user).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update user group"})
-		return
-	}
-
-	c.JSON(http.StatusOK, user)
+	return nil
 }
 
 func AdminUpdateUserPassword(c *gin.Context) {
@@ -306,8 +261,7 @@ func UpdateUser(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "email too long"})
 			return
 		}
-		var existing models.User
-		if err := database.DB.Where("email = ? AND id != ?", req.Email, user.ID).First(&existing).Error; err == nil {
+		if emailTaken(req.Email, user.ID) {
 			c.JSON(http.StatusConflict, gin.H{"error": "email already exists"})
 			return
 		}
@@ -322,13 +276,9 @@ func UpdateUser(c *gin.Context) {
 			return
 		}
 		// Prevent demoting the last remaining admin.
-		if user.RoleGroup == "admin" && req.RoleGroup == "user" {
-			var adminCount int64
-			database.DB.Model(&models.User{}).Where("role_group = ?", "admin").Count(&adminCount)
-			if adminCount <= 1 {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "不能移除最后一个管理员"})
-				return
-			}
+		if err := ensureNotLastAdmin(&user); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
 		}
 		user.RoleGroup = req.RoleGroup
 	}
@@ -361,16 +311,14 @@ func DeleteUser(c *gin.Context) {
 		return
 	}
 
-	if user.RoleGroup == "admin" {
-		var adminCount int64
-		database.DB.Model(&models.User{}).Where("role_group = ?", "admin").Count(&adminCount)
-		if adminCount <= 1 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "不能删除最后一个管理员"})
-			return
-		}
+	if err := ensureNotLastAdmin(&user); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 
-	if err := database.DB.Delete(&user).Error; err != nil {
+	// Unscoped delete so the username/email unique indexes are released and a
+	// new account can be registered with the same credentials afterwards.
+	if err := database.DB.Unscoped().Delete(&user).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete user"})
 		return
 	}
@@ -379,30 +327,21 @@ func DeleteUser(c *gin.Context) {
 }
 
 // GetSiteConfig returns public site-wide configuration (footer, SNS links)
-// used by the login page. No authentication required.
+// used by the login page. No authentication required. Reads the in-memory
+// settings cache instead of hitting the database on every request.
 // GET /api/site/config
 func GetSiteConfig(c *gin.Context) {
-	var settings []models.SystemSetting
-	if err := database.DB.Find(&settings).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to get settings"})
-		return
-	}
-	values := map[string]string{}
-	for _, s := range settings {
-		values[s.Key] = s.Value
-	}
-
 	c.JSON(http.StatusOK, gin.H{
 		"site_name":            "Domain Manager",
 		"registration_enabled": config.IsRegistrationEnabled(),
 		"footer": gin.H{
-			"description": values[config.SettingFooterDescription],
-			"copyright":   values[config.SettingFooterCopyright],
-			"icp":         values[config.SettingFooterICP],
-			"police":      values[config.SettingFooterPolice],
-			"links":       parseJSONArray(values[config.SettingFooterLinks]),
+			"description": config.GetSetting(config.SettingFooterDescription),
+			"copyright":   config.GetSetting(config.SettingFooterCopyright),
+			"icp":         config.GetSetting(config.SettingFooterICP),
+			"police":      config.GetSetting(config.SettingFooterPolice),
+			"links":       parseJSONArray(config.GetSetting(config.SettingFooterLinks)),
 		},
-		"sns": parseJSONArray(values[config.SettingSNSConfig]),
+		"sns": parseJSONArray(config.GetSetting(config.SettingSNSConfig)),
 	})
 }
 

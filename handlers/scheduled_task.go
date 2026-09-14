@@ -36,6 +36,10 @@ func CreateScheduledTask(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if req.Type != models.ScheduledTaskTypeSystemInfo {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported task type: " + req.Type})
+		return
+	}
 
 	interval := req.IntervalMinutes
 	if interval <= 0 {

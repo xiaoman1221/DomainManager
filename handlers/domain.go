@@ -89,8 +89,7 @@ func ListDomains(c *gin.Context) {
 	if sortOrder != "ASC" && sortOrder != "DESC" {
 		sortOrder = "DESC"
 	}
-	// Sort with NULL values always last, regardless of direction.
-	query = query.Order(fmt.Sprintf("CASE WHEN %s IS NULL THEN 1 ELSE 0 END, %s %s", sortBy, sortBy, sortOrder))
+	orderClause := fmt.Sprintf("CASE WHEN %s IS NULL THEN 1 ELSE 0 END, %s %s", sortBy, sortBy, sortOrder)
 
 	var total int64
 	if err := query.Model(&models.Domain{}).Count(&total).Error; err != nil {
@@ -108,7 +107,7 @@ func ListDomains(c *gin.Context) {
 	}
 
 	var domains []models.Domain
-	if err := query.Order(fmt.Sprintf("CASE WHEN %s IS NULL THEN 1 ELSE 0 END, %s %s", sortBy, sortBy, sortOrder)).
+	if err := query.Order(orderClause).
 		Offset((page - 1) * pageSize).Limit(pageSize).Find(&domains).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list domains"})
 		return
@@ -150,19 +149,23 @@ func UpdateDomain(c *gin.Context) {
 	if req.Name != "" {
 		updates["name"] = req.Name
 	}
-	if req.Registrar != "" {
-		updates["registrar"] = req.Registrar
+	if req.Registrar != nil {
+		updates["registrar"] = *req.Registrar
 	}
-	if req.ExpiryDate != "" {
-		t, err := time.Parse("2006-01-02", req.ExpiryDate)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid expiry_date format"})
-			return
+	if req.ExpiryDate != nil {
+		if *req.ExpiryDate == "" {
+			updates["expiry_date"] = nil
+		} else {
+			t, err := time.Parse("2006-01-02", *req.ExpiryDate)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid expiry_date format"})
+				return
+			}
+			updates["expiry_date"] = t
 		}
-		updates["expiry_date"] = t
 	}
-	if req.Nameservers != "" {
-		updates["nameservers"] = req.Nameservers
+	if req.Nameservers != nil {
+		updates["nameservers"] = *req.Nameservers
 	}
 	if req.AutoRenew != nil {
 		updates["auto_renew"] = *req.AutoRenew
@@ -170,8 +173,8 @@ func UpdateDomain(c *gin.Context) {
 	if req.Status != "" {
 		updates["status"] = req.Status
 	}
-	if req.Note != "" {
-		updates["note"] = req.Note
+	if req.Note != nil {
+		updates["note"] = *req.Note
 	}
 	if req.Group != nil {
 		updates["group"] = *req.Group
@@ -354,18 +357,8 @@ func ImportDomainsCSV(c *gin.Context) {
 		return
 	}
 
-	header := records[0]
-	colMap := map[string]int{}
-	for i, h := range header {
-		colMap[strings.TrimSpace(h)] = i
-	}
-
-	getCol := func(row []string, name string) string {
-		if idx, ok := colMap[name]; ok && idx < len(row) {
-			return strings.TrimSpace(row[idx])
-		}
-		return ""
-	}
+	colMap := newCSVColumnMap(records[0])
+	getCol := colMap.get
 
 	var imported, skipped, updated int
 	for _, row := range records[1:] {

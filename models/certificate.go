@@ -43,17 +43,19 @@ type CertificateCreateRequest struct {
 	Note            string `json:"note"`
 }
 
+// CertificateUpdateRequest uses pointer fields so clients can distinguish
+// "not provided" (nil, keep current) from "cleared" (empty string).
 type CertificateUpdateRequest struct {
-	Domain          string `json:"domain"`
-	Issuer          string `json:"issuer"`
-	NotAfter        string `json:"not_after"`
-	SubjectAltNames string `json:"subject_alt_names"`
-	KeyAlgorithm    string `json:"key_algorithm"`
-	Source          string `json:"source"`
-	Certificate     string `json:"certificate"`
-	PrivateKey      string `json:"private_key"`
-	Note            string `json:"note"`
-	Status          string `json:"status"`
+	Domain          string  `json:"domain"`
+	Issuer          string  `json:"issuer"`
+	NotAfter        string  `json:"not_after"`
+	SubjectAltNames *string `json:"subject_alt_names"`
+	KeyAlgorithm    string  `json:"key_algorithm"`
+	Source          string  `json:"source"`
+	Certificate     *string `json:"certificate"`
+	PrivateKey      *string `json:"private_key"`
+	Note            *string `json:"note"`
+	Status          string  `json:"status"`
 }
 
 type CertimateConfig struct {

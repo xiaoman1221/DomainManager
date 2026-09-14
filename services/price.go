@@ -142,3 +142,15 @@ func GetFallbackPrices(tld string) []models.PriceResult {
 func roundPrice(v float64) float64 {
 	return float64(int(v*100+0.5)) / 100
 }
+
+// LowestFallbackRenewPrice returns the lowest built-in reference renewal price
+// for a TLD in CNY (0 when there is no data for the TLD).
+func LowestFallbackRenewPrice(tld string) float64 {
+	lowest := 0.0
+	for _, p := range GetFallbackPrices(tld) {
+		if lowest == 0 || p.RenewPrice < lowest {
+			lowest = p.RenewPrice
+		}
+	}
+	return lowest
+}

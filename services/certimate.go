@@ -278,64 +278,29 @@ func extractPrimaryDomain(san string) string {
 	return strings.ToLower(strings.TrimSpace(san))
 }
 
+// certimateTimeLayouts covers the date/time formats Certimate can return.
+var certimateTimeLayouts = []string{
+	time.RFC3339Nano,
+	time.RFC3339,
+	"2006-01-02 15:04:05",
+	"2006-01-02T15:04:05",
+	"2006-01-02",
+}
+
 // parseCertimateTime parses the time formats Certimate can return.
 // It returns nil instead of a zero time when parsing fails so certificates
 // with unknown dates are not mislabelled as expired.
 func parseCertimateTime(s string) *time.Time {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil
-	}
-	formats := []string{
-		time.RFC3339Nano,
-		time.RFC3339,
-		"2006-01-02 15:04:05",
-		"2006-01-02T15:04:05",
-		"2006-01-02",
-	}
-	for _, f := range formats {
-		if t, err := time.Parse(f, s); err == nil {
-			return &t
-		}
-	}
-	return nil
+	return parseFirstTime(s, certimateTimeLayouts...)
 }
 
+// splitAndTrim splits s on sep and returns the non-empty trimmed parts.
 func splitAndTrim(s, sep string) []string {
-	result := []string{}
-	for _, part := range splitString(s, sep) {
-		trimmed := trimSpace(part)
-		if trimmed != "" {
-			result = append(result, trimmed)
+	out := []string{}
+	for _, part := range strings.Split(s, sep) {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
 		}
 	}
-	return result
-}
-
-func splitString(s, sep string) []string {
-	if s == "" {
-		return []string{}
-	}
-	result := []string{}
-	start := 0
-	for i := 0; i <= len(s)-len(sep); i++ {
-		if s[i:i+len(sep)] == sep {
-			result = append(result, s[start:i])
-			start = i + len(sep)
-		}
-	}
-	result = append(result, s[start:])
-	return result
-}
-
-func trimSpace(s string) string {
-	start := 0
-	end := len(s)
-	for start < end && (s[start] == ' ' || s[start] == '\t' || s[start] == '\n' || s[start] == '\r') {
-		start++
-	}
-	for end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\n' || s[end-1] == '\r') {
-		end--
-	}
-	return s[start:end]
+	return out
 }

@@ -49,6 +49,36 @@ func (l *ipRateLimiter) allow(key string) bool {
 
 var authLimiter = newIPRateLimiter(10, time.Minute)
 
+func init() {
+	// Periodically drop stale per-IP entries so the map cannot grow without
+	// bound on internet-facing deployments.
+	go func() {
+		for range time.Tick(time.Minute) {
+			authLimiter.purgeExpired()
+		}
+	}()
+}
+
+func (l *ipRateLimiter) purgeExpired() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	cutoff := time.Now().Add(-l.window)
+	for key, times := range l.requests {
+		kept := times[:0]
+		for _, t := range times {
+			if t.After(cutoff) {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) == 0 {
+			delete(l.requests, key)
+		} else {
+			l.requests[key] = kept
+		}
+	}
+}
+
 // RateLimitAuth limits login/register attempts per client IP.
 func RateLimitAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {

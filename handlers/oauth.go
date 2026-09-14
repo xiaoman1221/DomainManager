@@ -1,8 +1,8 @@
 package handlers
 
 import (
-	"crypto/md5"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -144,10 +144,13 @@ func filterOauthProviders(providers []services.OauthGoProvider, settingKey strin
 	return out
 }
 
-// filterOauthGoProviders keeps only the OauthGo login methods selected in
-// system settings (OAUTHGO_ENABLED_TYPES).
-func filterOauthGoProviders(providers []services.OauthGoProvider) []services.OauthGoProvider {
-	return filterOauthProviders(providers, config.SettingOauthGoEnabledTypes)
+// activeOauthRedirectURI returns the redirect URI configured for the active
+// login service (OauthGo or 彩虹聚合登录).
+func activeOauthRedirectURI() string {
+	if services.ActiveOauthKind() == services.OauthProviderKindRainbow {
+		return config.AppConfig.RainbowRedirectURI
+	}
+	return config.AppConfig.OauthGoRedirectURI
 }
 
 // oauthCallbackBase returns the public scheme://host used to build third-party
@@ -190,7 +193,7 @@ func OauthGoLogin(c *gin.Context) {
 		return
 	}
 
-	redirectURI := config.AppConfig.OauthGoRedirectURI
+	redirectURI := activeOauthRedirectURI()
 	if redirectURI == "" {
 		redirectURI = oauthCallbackBase(c, "") + "/api/auth/oauth/callback"
 	}
@@ -296,16 +299,21 @@ func findOrCreateOauthUser(info *services.OauthGoProfile) (*models.User, error) 
 	err := database.DB.Where("provider = ? AND openid = ?", info.Type, info.OpenID).First(&binding).Error
 	if err == nil {
 		var user models.User
-		if err := database.DB.First(&user, binding.UserID).Error; err != nil {
-			return nil, err
+		if userErr := database.DB.First(&user, binding.UserID).Error; userErr == nil {
+			if err := upsertOauthBinding(user.ID, info); err != nil {
+				return nil, err
+			}
+			refreshUserProfile(&user, info)
+			return &user, nil
+		} else if !errors.Is(userErr, gorm.ErrRecordNotFound) {
+			return nil, userErr
 		}
-		if err := upsertOauthBinding(user.ID, info); err != nil {
-			return nil, err
+		// The bound local account no longer exists (removed by an admin); drop
+		// the stale binding so the identity can sign in or register again.
+		if delErr := database.DB.Delete(&binding).Error; delErr != nil {
+			return nil, delErr
 		}
-		refreshUserProfile(&user, info)
-		return &user, nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
 
@@ -448,7 +456,7 @@ func buildOauthUsername(loginType, openID string) string {
 // buildOauthEmail produces a stable synthetic email so the unique/not-null
 // constraints are satisfied. It is never used for delivery.
 func buildOauthEmail(loginType, openID string) string {
-	sum := md5.Sum([]byte(openID))
+	sum := sha256.Sum256([]byte(openID))
 	return fmt.Sprintf("oauth-%s-%s@oauth.local", strings.ToLower(loginType), hex.EncodeToString(sum[:])[:16])
 }
 

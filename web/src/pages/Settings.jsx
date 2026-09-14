@@ -7,13 +7,6 @@ import { notify } from '../utils/toast'
 import PageHead from '../components/PageHead'
 import { useIsMobile } from '../utils/useIsMobile'
 
-const PAYMENT_PROVIDERS = [
-  { value: 'alipay', label: '支付宝' },
-  { value: 'wechat', label: '微信支付' },
-  { value: 'paypal', label: 'PayPal' },
-  { value: 'stripe', label: 'Stripe' },
-]
-
 const SMTP_ENCRYPTIONS = [
   { value: 'none', label: '无（明文）' },
   { value: 'ssl', label: 'SSL/TLS（隐式，通常 465）' },
@@ -36,7 +29,6 @@ export default function Settings() {
   const [accountForm] = Form.useForm()
   const [oauthForm] = Form.useForm()
   const [smtpForm] = Form.useForm()
-  const [paymentForm] = Form.useForm()
   const [snsForm] = Form.useForm()
   const [footerForm] = Form.useForm()
 
@@ -77,7 +69,7 @@ export default function Settings() {
         OAUTH_TYPES: oauthTypes,
       })
       smtpForm.setFieldsValue({
-        SMTP_ENABLED: d.SMTP_ENABLED === 'true',
+        SMTP_ENABLED: d.SMTP_ENABLED !== 'false',
         SMTP_HOST: d.SMTP_HOST || '',
         SMTP_PORT: d.SMTP_PORT || '',
         SMTP_USERNAME: d.SMTP_USERNAME || '',
@@ -85,14 +77,6 @@ export default function Settings() {
         SMTP_FROM: d.SMTP_FROM || '',
         SMTP_FROM_NAME: d.SMTP_FROM_NAME || '',
         SMTP_ENCRYPTION: d.SMTP_ENCRYPTION || 'starttls',
-      })
-      paymentForm.setFieldsValue({
-        PAYMENT_ENABLED: d.PAYMENT_ENABLED === 'true',
-        PAYMENT_PROVIDER: d.PAYMENT_PROVIDER || 'alipay',
-        PAYMENT_MERCHANT_ID: d.PAYMENT_MERCHANT_ID || '',
-        PAYMENT_APP_ID: d.PAYMENT_APP_ID || '',
-        PAYMENT_APP_KEY: d.PAYMENT_APP_KEY || '',
-        PAYMENT_NOTIFY_URL: d.PAYMENT_NOTIFY_URL || '',
       })
       snsForm.setFieldsValue({ sns_items: parseJSONArray(d.SNS_CONFIG) })
       footerForm.setFieldsValue({
@@ -107,7 +91,7 @@ export default function Settings() {
     authApi.getOauthProviders().then((res) => {
       if (res?.enabled) setOauthProviders(res.providers || [])
     }).catch(() => {})
-  }, [basicForm, accountForm, oauthForm, smtpForm, paymentForm, snsForm, footerForm])
+  }, [basicForm, accountForm, oauthForm, smtpForm, snsForm, footerForm])
 
   // Refresh the channel list whenever the active login service changes so the
   // "启用登录方式" checkboxes always match the selected provider.
@@ -157,14 +141,6 @@ export default function Settings() {
     SMTP_FROM_NAME: v.SMTP_FROM_NAME || '',
     SMTP_ENCRYPTION: v.SMTP_ENCRYPTION || 'starttls',
   }))
-  const savePayment = () => saveForm('payment', paymentForm, (v) => ({
-    PAYMENT_ENABLED: v.PAYMENT_ENABLED ? 'true' : 'false',
-    PAYMENT_PROVIDER: v.PAYMENT_PROVIDER || '',
-    PAYMENT_MERCHANT_ID: v.PAYMENT_MERCHANT_ID || '',
-    PAYMENT_APP_ID: v.PAYMENT_APP_ID || '',
-    PAYMENT_APP_KEY: v.PAYMENT_APP_KEY || '',
-    PAYMENT_NOTIFY_URL: v.PAYMENT_NOTIFY_URL || '',
-  }))
   const saveSNS = () => saveForm('sns', snsForm, (v) => ({
     SNS_CONFIG: JSON.stringify(v.sns_items || []),
   }))
@@ -178,7 +154,7 @@ export default function Settings() {
 
   const renderSaveBtn = (key) => (
     <Button type="primary" icon={<SaveOutlined />} loading={saving === key} onClick={() => {
-      const map = { basic: saveBasic, account: saveAccount, oauth: saveOauth, smtp: saveSMTP, payment: savePayment, sns: saveSNS, footer: saveFooter }
+      const map = { basic: saveBasic, account: saveAccount, oauth: saveOauth, smtp: saveSMTP, sns: saveSNS, footer: saveFooter }
       map[key]()
     }}>保存设置</Button>
   )
@@ -255,7 +231,9 @@ export default function Settings() {
       label: 'SMTP',
       children: (
         <Form form={smtpForm} layout="vertical" requiredMark={false} style={{ maxWidth: 560 }}>
-          <Form.Item name="SMTP_ENABLED" label="启用 SMTP" valuePropName="checked"><Switch /></Form.Item>
+          <Form.Item name="SMTP_ENABLED" label="启用全局 SMTP 默认配置" valuePropName="checked" extra="关闭后，邮件通知渠道不再自动使用下方全局 SMTP 配置（渠道自身填写的服务器不受影响）">
+            <Switch />
+          </Form.Item>
           <Form.Item name="SMTP_HOST" label="SMTP 服务器"><Input placeholder="smtp.example.com" /></Form.Item>
           <Form.Item name="SMTP_PORT" label="端口"><Input placeholder="465 / 587" /></Form.Item>
           <Form.Item name="SMTP_ENCRYPTION" label="加密方式"><Select options={SMTP_ENCRYPTIONS} /></Form.Item>
@@ -267,21 +245,6 @@ export default function Settings() {
             作为邮件通知渠道的默认 SMTP：当通知渠道未单独填写 SMTP 服务器时自动使用此处配置。
           </p>
           {renderSaveBtn('smtp')}
-        </Form>
-      ),
-    },
-    {
-      key: 'payment',
-      label: '支付系统',
-      children: (
-        <Form form={paymentForm} layout="vertical" requiredMark={false} style={{ maxWidth: 560 }}>
-          <Form.Item name="PAYMENT_ENABLED" label="启用支付" valuePropName="checked"><Switch /></Form.Item>
-          <Form.Item name="PAYMENT_PROVIDER" label="支付渠道"><Select options={PAYMENT_PROVIDERS} /></Form.Item>
-          <Form.Item name="PAYMENT_MERCHANT_ID" label="商户号"><Input placeholder="商户号 / PID" /></Form.Item>
-          <Form.Item name="PAYMENT_APP_ID" label="应用 ID"><Input placeholder="应用 / App ID" /></Form.Item>
-          <Form.Item name="PAYMENT_APP_KEY" label="应用密钥"><Input.Password placeholder="应用密钥 / Key" autoComplete="new-password" /></Form.Item>
-          <Form.Item name="PAYMENT_NOTIFY_URL" label="异步通知地址"><Input placeholder="https://your-domain.com/api/payment/notify" /></Form.Item>
-          {renderSaveBtn('payment')}
         </Form>
       ),
     },

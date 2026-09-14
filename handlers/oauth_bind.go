@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"DomainManager/config"
 	"DomainManager/database"
 	"DomainManager/models"
 	"DomainManager/services"
@@ -113,7 +112,7 @@ func OauthGoBindStart(c *gin.Context) {
 		return
 	}
 
-	redirectURI := oauthCallbackBase(c, config.AppConfig.OauthGoRedirectURI) + "/api/auth/oauth/bind/callback/" + token
+	redirectURI := oauthCallbackBase(c, activeOauthRedirectURI()) + "/api/auth/oauth/bind/callback/" + token
 
 	loginURL, err := services.ActiveOauthLoginURL(req.Type, redirectURI)
 	if err != nil {

@@ -73,24 +73,3 @@ func GetSupportedTLDs(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{"tlds": tlds})
 }
-
-func RefreshPrices(c *gin.Context) {
-	domain := strings.ToLower(strings.TrimSpace(c.Query("domain")))
-	if domain == "" {
-		domain = "example.com"
-	}
-
-	// Live registrar prices are not available; return the built-in reference
-	// prices without writing them to the database as if they were real quotes.
-	prices, err := services.QueryRegistrarPrices(domain)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"message": "当前仅提供估算参考价，未写入数据库",
-		"prices":  prices,
-		"count":   len(prices),
-	})
-}

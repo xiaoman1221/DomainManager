@@ -16,7 +16,6 @@ export const PROVIDER_MARKS = {
   discord: 'D',
   facebook: 'F',
   wework: '企',
-  wangzhan: '站',
 }
 
 export function providerMark(provider) {

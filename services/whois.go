@@ -59,10 +59,35 @@ type whoisAPIResponse struct {
 	} `json:"result"`
 }
 
+// ValidateDomainName normalizes a domain name for external lookups and rejects
+// input that could otherwise be injected into whois/RDAP/HTTP requests
+// (whitespace, control characters, path or query metacharacters).
+func ValidateDomainName(name string) (string, error) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return "", fmt.Errorf("domain cannot be empty")
+	}
+	if len(name) > 253 {
+		return "", fmt.Errorf("domain name too long")
+	}
+	if !strings.Contains(name, ".") {
+		return "", fmt.Errorf("invalid domain name %q", name)
+	}
+	for _, r := range name {
+		switch {
+		case r <= ' ', r == 0x7f: // control characters and whitespace
+			return "", fmt.Errorf("invalid character in domain name %q", name)
+		case strings.ContainsRune(`/\@?#%:[]<>"'`, r):
+			return "", fmt.Errorf("invalid character %q in domain name", r)
+		}
+	}
+	return name, nil
+}
+
 func QueryWhois(domain string) (*WhoisInfo, error) {
-	domain = strings.TrimSpace(strings.ToLower(domain))
-	if domain == "" {
-		return nil, fmt.Errorf("domain cannot be empty")
+	domain, err := ValidateDomainName(domain)
+	if err != nil {
+		return nil, err
 	}
 
 	apiBase := config.AppConfig.WhoisAPIURL
@@ -149,20 +174,14 @@ func QueryWhois(domain string) (*WhoisInfo, error) {
 	return info, nil
 }
 
+// isoDateLayouts covers the date/time formats returned by the WHOIS APIs.
+var isoDateLayouts = []string{
+	time.RFC3339Nano,
+	time.RFC3339,
+	"2006-01-02 15:04:05",
+	"2006-01-02",
+}
+
 func parseISODate(s string) *time.Time {
-	s = strings.TrimSpace(s)
-	formats := []string{
-		time.RFC3339Nano,
-		time.RFC3339,
-		"2006-01-02T15:04:05.000Z",
-		"2006-01-02T15:04:05Z",
-		"2006-01-02 15:04:05",
-		"2006-01-02",
-	}
-	for _, f := range formats {
-		if t, err := time.Parse(f, s); err == nil {
-			return &t
-		}
-	}
-	return nil
+	return parseFirstTime(s, isoDateLayouts...)
 }

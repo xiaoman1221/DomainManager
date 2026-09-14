@@ -36,13 +36,6 @@ const (
 	SettingRainbowRedirectURI  = "RAINBOW_REDIRECT_URI"
 	SettingRainbowEnabledTypes = "RAINBOW_ENABLED_TYPES"
 
-	SettingPaymentEnabled    = "PAYMENT_ENABLED"
-	SettingPaymentProvider   = "PAYMENT_PROVIDER"
-	SettingPaymentMerchantID = "PAYMENT_MERCHANT_ID"
-	SettingPaymentAppID      = "PAYMENT_APP_ID"
-	SettingPaymentAppKey     = "PAYMENT_APP_KEY"
-	SettingPaymentNotifyURL  = "PAYMENT_NOTIFY_URL"
-
 	SettingSMTPEnabled    = "SMTP_ENABLED"
 	SettingSMTPHost       = "SMTP_HOST"
 	SettingSMTPPort       = "SMTP_PORT"
@@ -85,13 +78,6 @@ var DBSettingKeys = []string{
 	SettingRainbowAppKey,
 	SettingRainbowRedirectURI,
 	SettingRainbowEnabledTypes,
-
-	SettingPaymentEnabled,
-	SettingPaymentProvider,
-	SettingPaymentMerchantID,
-	SettingPaymentAppID,
-	SettingPaymentAppKey,
-	SettingPaymentNotifyURL,
 
 	SettingSMTPEnabled,
 	SettingSMTPHost,
@@ -146,7 +132,7 @@ var AppConfig *Config
 
 // Version is the application release version shown in the UI and in scheduled
 // system-information pushes.
-const Version = "1.0.9"
+const Version = "1.0.10"
 
 func Load() {
 	godotenv.Load()

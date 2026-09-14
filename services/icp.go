@@ -46,9 +46,9 @@ type icpAPIResponse struct {
 }
 
 func QueryICP(domain string) (*ICPInfo, error) {
-	domain = strings.TrimSpace(strings.ToLower(domain))
-	if domain == "" {
-		return nil, fmt.Errorf("domain cannot be empty")
+	domain, err := ValidateDomainName(domain)
+	if err != nil {
+		return nil, err
 	}
 
 	apiBase := config.AppConfig.ICPAPIURL

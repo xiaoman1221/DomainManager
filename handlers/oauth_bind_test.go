@@ -10,7 +10,7 @@ import (
 	"DomainManager/services"
 )
 
-func TestFilterOauthGoProviders(t *testing.T) {
+func TestFilterOauthProviders(t *testing.T) {
 	config.AppConfig = &config.Config{DBSettings: map[string]string{}}
 	providers := []services.OauthGoProvider{
 		{Name: "qq", DisplayName: "QQ"},
@@ -19,20 +19,20 @@ func TestFilterOauthGoProviders(t *testing.T) {
 	}
 
 	// Empty selection -> all providers.
-	if got := filterOauthGoProviders(providers); len(got) != 3 {
+	if got := filterOauthProviders(providers, config.SettingOauthGoEnabledTypes); len(got) != 3 {
 		t.Fatalf("empty selection returned %d providers, want 3", len(got))
 	}
 
 	// Selected types -> only those.
 	config.AppConfig.DBSettings[config.SettingOauthGoEnabledTypes] = `["qq","github"]`
-	got := filterOauthGoProviders(providers)
+	got := filterOauthProviders(providers, config.SettingOauthGoEnabledTypes)
 	if len(got) != 2 || got[0].Name != "qq" || got[1].Name != "github" {
 		t.Fatalf("filtered providers = %+v, want [qq github]", got)
 	}
 
 	// Invalid JSON -> all providers.
 	config.AppConfig.DBSettings[config.SettingOauthGoEnabledTypes] = "not-json"
-	if got := filterOauthGoProviders(providers); len(got) != 3 {
+	if got := filterOauthProviders(providers, config.SettingOauthGoEnabledTypes); len(got) != 3 {
 		t.Fatalf("invalid selection returned %d providers, want 3", len(got))
 	}
 }

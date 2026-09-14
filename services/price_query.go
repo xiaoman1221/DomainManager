@@ -44,7 +44,7 @@ func queryAliyunRenewalPrice(domain string, registrar models.Registrar) (*Renewa
 
 	baseURL := "https://domain.aliyuncs.com"
 	if registrar.Type == "aliyun_intl" {
-		baseURL = "https://domain.aliyuncs.com"
+		baseURL = "https://domain-intl.aliyuncs.com"
 	}
 
 	params := map[string]string{

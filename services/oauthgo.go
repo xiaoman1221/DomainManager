@@ -63,9 +63,10 @@ func oauthGoBaseURL() string {
 	return config.AppConfig.OauthGoBaseURL
 }
 
-// oauthGoSign computes the MD5 signature required by the OauthGo REST API:
+// oauthGoSign computes the signature required by the OauthGo REST API:
 // params sorted by key ascending joined as k1=v1&k2=v2, then &key=<appkey>,
-// MD5 hex (lowercase).
+// MD5 hex (lowercase). MD5 is mandated by the third-party protocol contract
+// (https://o.1v.fit/docs); it is not used to protect any data at rest here.
 func oauthGoSign(params map[string]string) string {
 	keys := make([]string, 0, len(params))
 	for k := range params {

@@ -73,6 +73,7 @@ export default function Domains() {
   const [domains, setDomains] = useState([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
+  const [kwInput, setKwInput] = useState('')
   const [keyword, setKeyword] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [sortBy, setSortBy] = useState('created_at')
@@ -129,6 +130,15 @@ export default function Domains() {
   useEffect(() => {
     fetchDomains()
   }, [fetchDomains])
+
+  // Debounced keyword search: wait for typing to settle, then restart at page 1.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setKeyword(kwInput)
+      setPage(1)
+    }, 300)
+    return () => clearTimeout(t)
+  }, [kwInput])
 
   useEffect(() => {
     api.getDigitalPlatSuffixes().then((res) => {
@@ -588,9 +598,8 @@ export default function Domains() {
             prefix={<SearchOutlined style={{ color: '#a8a29e' }} />}
             placeholder="搜索域名"
             style={{ width: 220 }}
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            onPressEnter={() => setPage(1)}
+            value={kwInput}
+            onChange={(e) => setKwInput(e.target.value)}
           />
           <Select
             allowClear

@@ -128,7 +128,6 @@ func fetchDigitalPlatDomains(registrar models.Registrar) ([]models.Domain, error
 			if d == nil {
 				continue
 			}
-			d.Registrar = "DigitalPlat"
 			domains = append(domains, *d)
 		}
 
@@ -288,9 +287,9 @@ func mapDigitalPlatDomain(item interface{}) *models.Domain {
 // QueryDigitalPlatWhois queries the DigitalPlat official RDAP server
 // (rdap.digitalplat.org/domain/<name>) for WHOIS data.
 func QueryDigitalPlatWhois(domain string) (*WhoisInfo, error) {
-	domain = strings.TrimSpace(strings.ToLower(domain))
-	if domain == "" {
-		return nil, fmt.Errorf("domain cannot be empty")
+	domain, err := ValidateDomainName(domain)
+	if err != nil {
+		return nil, err
 	}
 
 	base := config.AppConfig.DigitalPlatRDAPURL

@@ -6,6 +6,7 @@ import (
 	"DomainManager/services"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,7 +19,8 @@ func ListCertificates(c *gin.Context) {
 	query := database.DB.Where("user_id = ?", userID)
 
 	if keyword := c.Query("keyword"); keyword != "" {
-		query = query.Where("domain LIKE ? OR issuer LIKE ?", "%"+keyword+"%", "%"+keyword+"%")
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(keyword)
+		query = query.Where("domain LIKE ? ESCAPE '\\' OR issuer LIKE ? ESCAPE '\\'", "%"+escaped+"%", "%"+escaped+"%")
 	}
 	if status := c.Query("status"); status != "" {
 		switch status {
@@ -130,8 +132,8 @@ func UpdateCertificate(c *gin.Context) {
 	if req.Issuer != "" {
 		cert.Issuer = req.Issuer
 	}
-	if req.SubjectAltNames != "" {
-		cert.SubjectAltNames = req.SubjectAltNames
+	if req.SubjectAltNames != nil {
+		cert.SubjectAltNames = *req.SubjectAltNames
 	}
 	if req.KeyAlgorithm != "" {
 		cert.KeyAlgorithm = req.KeyAlgorithm
@@ -139,14 +141,14 @@ func UpdateCertificate(c *gin.Context) {
 	if req.Source != "" {
 		cert.Source = req.Source
 	}
-	if req.Certificate != "" {
-		cert.Certificate = req.Certificate
+	if req.Certificate != nil {
+		cert.Certificate = *req.Certificate
 	}
-	if req.PrivateKey != "" {
-		cert.PrivateKey = req.PrivateKey
+	if req.PrivateKey != nil {
+		cert.PrivateKey = *req.PrivateKey
 	}
-	if req.Note != "" {
-		cert.Note = req.Note
+	if req.Note != nil {
+		cert.Note = *req.Note
 	}
 	if req.Status != "" {
 		cert.Status = req.Status

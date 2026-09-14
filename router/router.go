@@ -78,7 +78,6 @@ func Setup() *gin.Engine {
 		{
 			price.POST("/compare", handlers.ComparePrices)
 			price.GET("/tlds", handlers.GetSupportedTLDs)
-			price.POST("/refresh", handlers.RefreshPrices)
 		}
 
 		registrars := api.Group("/registrars", middleware.AuthRequired())
@@ -137,8 +136,6 @@ func Setup() *gin.Engine {
 			settings.GET("/users", middleware.AdminRequired(), handlers.ListAllUsers)
 			settings.PUT("/users/:id", middleware.AdminRequired(), handlers.UpdateUser)
 			settings.DELETE("/users/:id", middleware.AdminRequired(), handlers.DeleteUser)
-			settings.PUT("/users/:id/role-group", middleware.AdminRequired(), handlers.UpdateUserRoleGroup)
-			settings.PUT("/users/:id/user-group", middleware.AdminRequired(), handlers.UpdateUserGroup)
 			settings.PUT("/users/:id/password", middleware.AdminRequired(), handlers.AdminUpdateUserPassword)
 		}
 	}

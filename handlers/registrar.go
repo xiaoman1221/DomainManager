@@ -89,17 +89,17 @@ func UpdateRegistrar(c *gin.Context) {
 	if req.Type != "" {
 		updates["type"] = req.Type
 	}
-	if req.APIEndpoint != "" {
-		updates["api_endpoint"] = req.APIEndpoint
+	if req.APIEndpoint != nil {
+		updates["api_endpoint"] = *req.APIEndpoint
 	}
-	if req.APIKey != "" {
-		updates["api_key"] = req.APIKey
+	if req.APIKey != nil {
+		updates["api_key"] = *req.APIKey
 	}
-	if req.APISecret != "" {
-		updates["api_secret"] = req.APISecret
+	if req.APISecret != nil {
+		updates["api_secret"] = *req.APISecret
 	}
-	if req.APIExtra != "" {
-		updates["api_extra"] = req.APIExtra
+	if req.APIExtra != nil {
+		updates["api_extra"] = *req.APIExtra
 	}
 	if req.Enabled != nil {
 		updates["enabled"] = *req.Enabled
@@ -122,12 +122,63 @@ func UpdateRegistrar(c *gin.Context) {
 func DeleteRegistrar(c *gin.Context) {
 	userID := c.MustGet("user_id").(uint)
 	id := c.Param("id")
-	result := database.DB.Where("id = ? AND user_id = ?", id, userID).Delete(&models.Registrar{})
-	if result.RowsAffected == 0 {
+	var registrar models.Registrar
+	if err := database.DB.Where("id = ? AND user_id = ?", id, userID).First(&registrar).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "registrar not found"})
 		return
 	}
+	// Unscoped delete so the (user_id, name) unique index is released and the
+	// same registrar name can be created again afterwards.
+	if err := database.DB.Unscoped().Delete(&registrar).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete registrar"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "registrar deleted"})
+}
+
+// importOutcome reports what importOrRefreshDomain did with a candidate domain.
+type importOutcome int
+
+const (
+	importCreated importOutcome = iota
+	importRefreshed
+	importSkipped
+)
+
+// importOrRefreshDomain creates candidate for the user when it is new, and
+// otherwise refreshes WHOIS/ICP on the existing row. The registrar name always
+// comes from the caller's registrar record.
+func importOrRefreshDomain(userID uint, registrar models.Registrar, candidate models.Domain) importOutcome {
+	candidate.Name = strings.TrimSpace(candidate.Name)
+	if candidate.Name == "" || !strings.Contains(candidate.Name, ".") {
+		return importSkipped
+	}
+
+	var existing models.Domain
+	if err := database.DB.Where("name = ? AND user_id = ?", candidate.Name, userID).First(&existing).Error; err == nil {
+		// Domain exists: skip import, refresh WHOIS/ICP
+		log.Printf("domain %s already exists, refreshing WHOIS/ICP", candidate.Name)
+		refreshWhoisForDomain(&existing)
+		refreshICPForDomain(&existing)
+		now := time.Now()
+		existing.WhoisUpdatedAt = &now
+		if err := database.DB.Save(&existing).Error; err != nil {
+			log.Printf("failed to save refreshed domain %s: %v", candidate.Name, err)
+		}
+		return importRefreshed
+	}
+
+	candidate.ID = 0
+	candidate.UserID = userID
+	candidate.Registrar = registrar.Name
+	if candidate.Status == "" {
+		candidate.Status = "active"
+	}
+	if err := database.DB.Create(&candidate).Error; err != nil {
+		log.Printf("failed to import domain %s: %v", candidate.Name, err)
+		return importSkipped
+	}
+	return importCreated
 }
 
 func ImportDomainsFromRegistrar(c *gin.Context) {
@@ -149,45 +200,24 @@ func ImportDomainsFromRegistrar(c *gin.Context) {
 	var skipped int
 	var refreshed int
 
+	count := func(outcome importOutcome) {
+		switch outcome {
+		case importCreated:
+			imported++
+		case importRefreshed:
+			refreshed++
+		default:
+			skipped++
+		}
+	}
+
 	if req.Domains != "" {
-		lines := strings.Split(strings.TrimSpace(req.Domains), "\n")
-		for _, line := range lines {
+		for _, line := range strings.Split(strings.TrimSpace(req.Domains), "\n") {
 			domain := strings.TrimSpace(line)
 			if domain == "" {
 				continue
 			}
-			if !strings.Contains(domain, ".") {
-				skipped++
-				continue
-			}
-
-			var existing models.Domain
-			result := database.DB.Where("name = ? AND user_id = ?", domain, userID).First(&existing)
-			if result.Error == nil {
-				// Domain exists: skip import, refresh WHOIS/ICP
-				log.Printf("domain %s already exists, refreshing WHOIS/ICP", domain)
-				refreshWhoisForDomain(&existing)
-				refreshICPForDomain(&existing)
-				now := time.Now()
-				existing.WhoisUpdatedAt = &now
-				if err := database.DB.Save(&existing).Error; err != nil {
-					log.Printf("failed to save refreshed domain %s: %v", domain, err)
-				}
-				refreshed++
-			} else {
-				newDomain := models.Domain{
-					UserID:    userID,
-					Name:      domain,
-					Registrar: registrar.Name,
-					Status:    "active",
-				}
-				if err := database.DB.Create(&newDomain).Error; err != nil {
-					log.Printf("failed to import domain %s: %v", domain, err)
-					skipped++
-					continue
-				}
-				imported++
-			}
+			count(importOrRefreshDomain(userID, registrar, models.Domain{Name: domain}))
 		}
 	} else {
 		log.Printf("auto-fetching domains from registrar %q (type=%q)", registrar.Name, registrar.Type)
@@ -200,29 +230,7 @@ func ImportDomainsFromRegistrar(c *gin.Context) {
 		log.Printf("fetched %d domains from registrar %q", len(fetchedDomains), registrar.Name)
 
 		for _, domain := range fetchedDomains {
-			var existing models.Domain
-			result := database.DB.Where("name = ? AND user_id = ?", domain.Name, userID).First(&existing)
-			if result.Error == nil {
-				// Domain exists: skip import, refresh WHOIS/ICP
-				log.Printf("domain %s already exists, refreshing WHOIS/ICP", domain.Name)
-				refreshWhoisForDomain(&existing)
-				refreshICPForDomain(&existing)
-				now := time.Now()
-				existing.WhoisUpdatedAt = &now
-				if err := database.DB.Save(&existing).Error; err != nil {
-					log.Printf("failed to save refreshed domain %s: %v", domain.Name, err)
-				}
-				refreshed++
-			} else {
-				domain.UserID = userID
-				domain.Registrar = registrar.Name
-				if err := database.DB.Create(&domain).Error; err != nil {
-					log.Printf("failed to import domain %s: %v", domain.Name, err)
-					skipped++
-					continue
-				}
-				imported++
-			}
+			count(importOrRefreshDomain(userID, registrar, domain))
 		}
 	}
 
@@ -311,18 +319,8 @@ func ImportRegistrarsCSV(c *gin.Context) {
 		return
 	}
 
-	header := records[0]
-	colMap := map[string]int{}
-	for i, h := range header {
-		colMap[strings.TrimSpace(h)] = i
-	}
-
-	getCol := func(row []string, name string) string {
-		if idx, ok := colMap[name]; ok && idx < len(row) {
-			return strings.TrimSpace(row[idx])
-		}
-		return ""
-	}
+	colMap := newCSVColumnMap(records[0])
+	getCol := colMap.get
 
 	var created, updated, skipped int
 	for _, row := range records[1:] {
@@ -336,14 +334,18 @@ func ImportRegistrarsCSV(c *gin.Context) {
 		var existing models.Registrar
 		if result := database.DB.Where("name = ? AND user_id = ?", name, userID).First(&existing); result.Error == nil {
 			existing.Type = regType
-			existing.APIEndpoint = getCol(row, "API端点")
+			if v := getCol(row, "API端点"); v != "" {
+				existing.APIEndpoint = v
+			}
 			if v := getCol(row, "APIKey"); v != "" {
 				existing.APIKey = v
 			}
 			if v := getCol(row, "APISecret"); v != "" {
 				existing.APISecret = v
 			}
-			existing.APIExtra = getCol(row, "额外参数")
+			if v := getCol(row, "额外参数"); v != "" {
+				existing.APIExtra = v
+			}
 			if v := getCol(row, "启用"); v != "" {
 				existing.Enabled = v == "true" || v == "TRUE" || v == "1"
 			}

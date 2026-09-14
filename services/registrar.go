@@ -26,7 +26,7 @@ func FetchDomainsFromRegistrar(registrar models.Registrar) ([]models.Domain, err
 	case "aliyun":
 		return fetchAliyunDomains(registrar, "https://domain.aliyuncs.com")
 	case "aliyun_intl":
-		return fetchAliyunDomains(registrar, "https://domain.aliyuncs.com")
+		return fetchAliyunDomains(registrar, "https://domain-intl.aliyuncs.com")
 	case "tencent":
 		return fetchTencentDomains(registrar, "domain.tencentcloudapi.com")
 	case "tencent_intl":
@@ -154,7 +154,6 @@ func parseAliyunPage(body []byte) ([]models.Domain, int, error) {
 	for _, d := range result.Data.Domain {
 		dm := models.Domain{
 			Name:      d.DomainName,
-			Registrar: "阿里云（万网）",
 			Status:    "active",
 			Note:      d.Remark,
 			AutoRenew: d.AutoRenewEnabled,
@@ -292,7 +291,6 @@ func parseTencentPage(body []byte) ([]models.Domain, int, error) {
 	for _, d := range result.Response.DomainSet {
 		dm := models.Domain{
 			Name:      d.DomainName,
-			Registrar: "腾讯云",
 			Status:    "active",
 			AutoRenew: d.AutoRenew == 1,
 		}
@@ -370,7 +368,7 @@ func fetchCloudflareDomains(registrar models.Registrar) ([]models.Domain, error)
 		}
 
 		for _, z := range result.Result {
-			all = append(all, models.Domain{Name: z.Name, Registrar: "Cloudflare", Status: "active"})
+			all = append(all, models.Domain{Name: z.Name, Status: "active"})
 		}
 		if len(result.Result) == 0 || page >= result.ResultInfo.TotalPages {
 			break
@@ -430,7 +428,7 @@ func fetchGoDaddyDomains(registrar models.Registrar) ([]models.Domain, error) {
 		}
 
 		for _, d := range domains {
-			dm := models.Domain{Name: d.Name, Registrar: "GoDaddy", Status: "active"}
+			dm := models.Domain{Name: d.Name, Status: "active"}
 			if t := parseISODate(d.Expiry); t != nil {
 				dm.ExpiryDate = t
 			}
@@ -560,9 +558,8 @@ func parseNamecheapPage(body []byte) ([]models.Domain, int, error) {
 			continue
 		}
 		domains = append(domains, models.Domain{
-			Name:      name,
-			Registrar: "Namecheap",
-			Status:    "active",
+			Name:   name,
+			Status: "active",
 		})
 	}
 
@@ -625,7 +622,7 @@ func fetchPorkbunDomains(registrar models.Registrar) ([]models.Domain, error) {
 
 	var domains []models.Domain
 	for _, d := range result.Domains {
-		dm := models.Domain{Name: d.Domain, Registrar: "Porkbun", Status: "active"}
+		dm := models.Domain{Name: d.Domain, Status: "active"}
 		if st := strings.ToLower(d.Status); st != "" && st != "active" {
 			dm.Status = st
 		}
@@ -742,7 +739,7 @@ func parseHuaweiPage(body []byte) ([]models.Domain, int, error) {
 
 	var domains []models.Domain
 	for _, d := range result.Domains {
-		dm := models.Domain{Name: d.DomainName, Registrar: "华为云", Status: "active"}
+		dm := models.Domain{Name: d.DomainName, Status: "active"}
 		if st := strings.ToLower(d.DomainStatus); st != "" && st != "active" {
 			dm.Status = st
 		}
@@ -756,7 +753,8 @@ func parseHuaweiPage(body []byte) ([]models.Domain, int, error) {
 
 // fetchRoute53Domains lists AWS Route53 domains via
 // GET https://route53domains.us-east-1.amazonaws.com/2014-05-21/domains
-// (SigV4 signing). APIKey = Access Key ID, APISecret = Secret Access Key.
+// (SigV4 signing, paged with marker/maxitems). APIKey = Access Key ID,
+// APISecret = Secret Access Key.
 func fetchRoute53Domains(registrar models.Registrar) ([]models.Domain, error) {
 	accessKey := registrar.APIKey
 	secretKey := registrar.APISecret
@@ -769,78 +767,101 @@ func fetchRoute53Domains(registrar models.Registrar) ([]models.Domain, error) {
 	host := "route53domains." + region + ".amazonaws.com"
 	path := "/2014-05-21/domains"
 
-	now := time.Now().UTC()
-	amzDate := now.Format("20060102T150405Z")
-	dateStamp := now.Format("20060102")
-
-	payloadHash := sha256Hex("")
-	canonicalQuery := ""
-	canonicalHeaders := "host:" + host + "\n" +
-		"x-amz-content-sha256:" + payloadHash + "\n" +
-		"x-amz-date:" + amzDate + "\n"
-	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
-	canonicalRequest := "GET\n" + path + "\n" + canonicalQuery + "\n" +
-		canonicalHeaders + "\n" + signedHeaders + "\n" + payloadHash
-
-	credentialScope := dateStamp + "/" + region + "/" + service + "/aws4_request"
-	stringToSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + credentialScope + "\n" + sha256Hex(canonicalRequest)
-
-	kDate := hmacSHA256(dateStamp, "AWS4"+secretKey)
-	kRegion := hmacSHA256(region, kDate)
-	kService := hmacSHA256(service, kRegion)
-	kSigning := hmacSHA256("aws4_request", kService)
-	signature := hex.EncodeToString([]byte(hmacSHA256(stringToSign, kSigning)))
-	authorization := fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-		accessKey, credentialScope, signedHeaders, signature)
-
-	apiURL := "https://" + host + path
-	req, err := http.NewRequest("GET", apiURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Host", host)
-	req.Header.Set("X-Amz-Date", amzDate)
-	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
-	req.Header.Set("Authorization", authorization)
-
 	client := NewRegistrarClient(registrar, 15*time.Second)
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("route53 API request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("route53 failed to read response: %w", err)
-	}
-	log.Printf("[route53] HTTP %d, body length=%d", resp.StatusCode, len(body))
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("route53 API returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 300))
-	}
-
-	var result struct {
-		Domains []struct {
-			DomainName string  `json:"DomainName"`
-			AutoRenew  bool    `json:"AutoRenew"`
-			Expiry     float64 `json:"Expiry"`
-		} `json:"Domains"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse route53 response: %w", err)
-	}
-
-	var domains []models.Domain
-	for _, d := range result.Domains {
-		dm := models.Domain{Name: d.DomainName, Registrar: "AWS Route53", Status: "active", AutoRenew: d.AutoRenew}
-		if d.Expiry > 0 {
-			t := time.Unix(int64(d.Expiry), 0)
-			dm.ExpiryDate = &t
+	var all []models.Domain
+	marker := ""
+	for {
+		// Query params are part of the SigV4 canonical request, so they must be
+		// signed together with the rest of the request.
+		query := url.Values{}
+		query.Set("maxitems", "100")
+		if marker != "" {
+			query.Set("marker", marker)
 		}
-		domains = append(domains, dm)
+		canonicalQuery := query.Encode()
+
+		now := time.Now().UTC()
+		amzDate := now.Format("20060102T150405Z")
+		dateStamp := now.Format("20060102")
+
+		payloadHash := sha256Hex("")
+		canonicalHeaders := "host:" + host + "\n" +
+			"x-amz-content-sha256:" + payloadHash + "\n" +
+			"x-amz-date:" + amzDate + "\n"
+		signedHeaders := "host;x-amz-content-sha256;x-amz-date"
+		canonicalRequest := "GET\n" + path + "\n" + canonicalQuery + "\n" +
+			canonicalHeaders + "\n" + signedHeaders + "\n" + payloadHash
+
+		credentialScope := dateStamp + "/" + region + "/" + service + "/aws4_request"
+		stringToSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + credentialScope + "\n" + sha256Hex(canonicalRequest)
+
+		kDate := hmacSHA256(dateStamp, "AWS4"+secretKey)
+		kRegion := hmacSHA256(region, kDate)
+		kService := hmacSHA256(service, kRegion)
+		kSigning := hmacSHA256("aws4_request", kService)
+		signature := hex.EncodeToString([]byte(hmacSHA256(stringToSign, kSigning)))
+		authorization := fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
+			accessKey, credentialScope, signedHeaders, signature)
+
+		apiURL := "https://" + host + path + "?" + canonicalQuery
+		req, err := http.NewRequest("GET", apiURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Host", host)
+		req.Header.Set("X-Amz-Date", amzDate)
+		req.Header.Set("X-Amz-Content-Sha256", payloadHash)
+		req.Header.Set("Authorization", authorization)
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("route53 API request failed: %w", err)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("route53 failed to read response: %w", readErr)
+		}
+		log.Printf("[route53] marker=%q HTTP %d, body length=%d", marker, resp.StatusCode, len(body))
+		if resp.StatusCode != 200 {
+			return nil, fmt.Errorf("route53 API returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 300))
+		}
+
+		var result struct {
+			Domains []struct {
+				DomainName string  `json:"DomainName"`
+				AutoRenew  bool    `json:"AutoRenew"`
+				Expiry     float64 `json:"Expiry"`
+			} `json:"Domains"`
+			NextMarker string `json:"NextMarker"`
+		}
+		if err := json.Unmarshal(body, &result); err != nil {
+			return nil, fmt.Errorf("failed to parse route53 response: %w", err)
+		}
+
+		for _, d := range result.Domains {
+			dm := models.Domain{Name: d.DomainName, Status: "active", AutoRenew: d.AutoRenew}
+			if d.Expiry > 0 {
+				t := time.Unix(int64(d.Expiry), 0)
+				dm.ExpiryDate = &t
+			}
+			all = append(all, dm)
+		}
+
+		// The pagination token may arrive in the body or as a header depending
+		// on the API revision; stop when neither is present.
+		next := result.NextMarker
+		if next == "" {
+			next = resp.Header.Get("NextMarker")
+		}
+		if next == "" || len(result.Domains) == 0 {
+			break
+		}
+		marker = next
 	}
-	log.Printf("[route53] parsed %d domains", len(domains))
-	return domains, nil
+
+	log.Printf("[route53] parsed %d domains", len(all))
+	return all, nil
 }
 
 func signAliyunRequest(params map[string]string, secret string) map[string]string {

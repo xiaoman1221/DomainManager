@@ -206,7 +206,11 @@ export default function Profile() {
                     <div style={{ fontWeight: 500, fontSize: 13 }}>{providerLabel(b.provider, b.provider)}</div>
                     <div className="faint" style={{ fontSize: 12 }}>{b.nickname || b.openid}</div>
                   </div>
-                  <Popconfirm title={`确定解绑 ${providerLabel(b.provider, b.provider)}？`} onConfirm={() => handleUnbind(b.provider)}>
+                  <Popconfirm
+                    title={`确定解绑 ${providerLabel(b.provider, b.provider)}？`}
+                    description={bindings.length === 1 ? '这是唯一的第三方绑定，若你未设置过本地密码，解绑后将无法再登录' : undefined}
+                    onConfirm={() => handleUnbind(b.provider)}
+                  >
                     <Button size="small" danger>解绑</Button>
                   </Popconfirm>
                 </div>

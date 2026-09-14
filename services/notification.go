@@ -49,6 +49,7 @@ type EmailConfig struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	From     string `json:"from"`
+	FromName string `json:"from_name"`
 	To       string `json:"to"`
 	UseTLS   bool   `json:"use_tls"`
 }
@@ -61,6 +62,10 @@ type WebhookConfig struct {
 func NewNotificationService() *NotificationService {
 	return &NotificationService{}
 }
+
+// notificationHTTPClient bounds every outbound notification request so a hung
+// remote endpoint cannot block the HTTP handler or the scheduler tick.
+var notificationHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 func (s *NotificationService) SendBark(config BarkConfig, title, body string) error {
 	server := config.Server
@@ -82,7 +87,7 @@ func (s *NotificationService) SendBark(config BarkConfig, title, body string) er
 	}
 
 	apiURL := fmt.Sprintf("%s/%s", server, config.Key)
-	resp, err := http.Post(apiURL, "application/json", bytes.NewBuffer(jsonData))
+	resp, err := notificationHTTPClient.Post(apiURL, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return fmt.Errorf("failed to send bark notification: %w", err)
 	}
@@ -114,7 +119,7 @@ func (s *NotificationService) SendTelegram(config TelegramConfig, title, body st
 	}
 
 	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", config.BotToken)
-	resp, err := http.Post(apiURL, "application/json", bytes.NewBuffer(jsonData))
+	resp, err := notificationHTTPClient.Post(apiURL, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return fmt.Errorf("failed to send telegram message: %w", err)
 	}
@@ -177,6 +182,10 @@ func (s *NotificationService) SendEmail(config EmailConfig, subject, body string
 	if config.From == "" {
 		config.From = config.Username
 	}
+	from := config.From
+	if config.FromName != "" {
+		from = fmt.Sprintf("%s <%s>", mime.QEncoding.Encode("UTF-8", config.FromName), config.From)
+	}
 
 	toAddrs := splitAndTrim(config.To, ",")
 	if len(toAddrs) == 0 {
@@ -236,7 +245,7 @@ func (s *NotificationService) SendEmail(config EmailConfig, subject, body string
 
 	encodedSubject := mime.QEncoding.Encode("UTF-8", subject)
 	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n%s",
-		config.From, strings.Join(toAddrs, ","), encodedSubject, body)
+		from, strings.Join(toAddrs, ","), encodedSubject, body)
 	if _, err := w.Write([]byte(msg)); err != nil {
 		w.Close()
 		return fmt.Errorf("failed to write email body: %w", err)
@@ -286,9 +295,13 @@ func (s *NotificationService) SendByType(notificationType, configStr, title, bod
 
 // ApplyGlobalSMTPDefaults merges the system-wide SMTP settings (configured in
 // 系统设置 -> SMTP) into an email channel config when the channel does not
-// specify its own SMTP server.
+// specify its own SMTP server. Unset SMTP_ENABLED counts as enabled for
+// backward compatibility; an explicit "false" disables the merge.
 func ApplyGlobalSMTPDefaults(channelType, configStr string) string {
 	if channelType != "email" {
+		return configStr
+	}
+	if config.GetSetting(config.SettingSMTPEnabled) == "false" {
 		return configStr
 	}
 	var cfg EmailConfig
@@ -309,6 +322,9 @@ func ApplyGlobalSMTPDefaults(channelType, configStr string) string {
 	}
 	if cfg.From == "" {
 		cfg.From = config.GetSetting(config.SettingSMTPFrom)
+	}
+	if cfg.FromName == "" {
+		cfg.FromName = config.GetSetting(config.SettingSMTPFromName)
 	}
 	if !cfg.UseTLS {
 		enc := config.GetSetting(config.SettingSMTPEncryption)

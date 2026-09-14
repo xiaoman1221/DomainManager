@@ -124,21 +124,22 @@ func TestNotificationChannel(c *gin.Context) {
 	svc := services.NewNotificationService()
 	err := svc.SendByType(channel.Type, services.ApplyGlobalSMTPDefaults(channel.Type, channel.Config), req.Title, req.Content)
 
-	log := models.NotificationLog{
+	logEntry := models.NotificationLog{
 		ChannelID: channel.ID,
 		Title:     req.Title,
 		Content:   req.Content,
 		Status:    "success",
 	}
 	if err != nil {
-		log.Status = "failed"
-		log.Error = err.Error()
-		database.DB.Create(&log)
+		logEntry.Status = "failed"
+		logEntry.Error = err.Error()
+	}
+	database.DB.Create(&logEntry)
+
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "test failed: " + err.Error()})
 		return
 	}
-
-	database.DB.Create(&log)
 	c.JSON(http.StatusOK, gin.H{"message": "test sent successfully"})
 }
 
@@ -227,25 +228,19 @@ func SendDomainExpiryNotifications(c *gin.Context) {
 	svc := services.NewNotificationService()
 	sent := 0
 	for _, ch := range channels {
+		logEntry := models.NotificationLog{
+			ChannelID: ch.ID,
+			Title:     title,
+			Content:   content,
+			Status:    "success",
+		}
 		if err := svc.SendByType(ch.Type, services.ApplyGlobalSMTPDefaults(ch.Type, ch.Config), title, content); err != nil {
-			log := models.NotificationLog{
-				ChannelID: ch.ID,
-				Title:     title,
-				Content:   content,
-				Status:    "failed",
-				Error:     err.Error(),
-			}
-			database.DB.Create(&log)
+			logEntry.Status = "failed"
+			logEntry.Error = err.Error()
 		} else {
-			log := models.NotificationLog{
-				ChannelID: ch.ID,
-				Title:     title,
-				Content:   content,
-				Status:    "success",
-			}
-			database.DB.Create(&log)
 			sent++
 		}
+		database.DB.Create(&logEntry)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "notifications sent", "sent": sent, "total": len(channels)})

@@ -36,16 +36,18 @@ type RegistrarCreateRequest struct {
 	UseProxy    bool   `json:"use_proxy"`
 }
 
+// RegistrarUpdateRequest uses pointer fields so clients can distinguish
+// "not provided" (nil, keep current) from "cleared" (empty string).
 type RegistrarUpdateRequest struct {
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	APIEndpoint string `json:"api_endpoint"`
-	APIKey      string `json:"api_key"`
-	APISecret   string `json:"api_secret"`
-	APIExtra    string `json:"api_extra"`
-	Enabled     *bool  `json:"enabled"`
-	SyncEnabled *bool  `json:"sync_enabled"`
-	UseProxy    *bool  `json:"use_proxy"`
+	Name        string  `json:"name"`
+	Type        string  `json:"type"`
+	APIEndpoint *string `json:"api_endpoint"`
+	APIKey      *string `json:"api_key"`
+	APISecret   *string `json:"api_secret"`
+	APIExtra    *string `json:"api_extra"`
+	Enabled     *bool   `json:"enabled"`
+	SyncEnabled *bool   `json:"sync_enabled"`
+	UseProxy    *bool   `json:"use_proxy"`
 }
 
 type ImportDomainsRequest struct {

@@ -67,14 +67,16 @@ type DomainCreateRequest struct {
 	Tags        string `json:"tags"`
 }
 
+// DomainUpdateRequest uses pointer fields so clients can distinguish
+// "not provided" (nil, keep current) from "cleared" (empty string).
 type DomainUpdateRequest struct {
 	Name           string   `json:"name"`
-	Registrar      string   `json:"registrar"`
-	ExpiryDate     string   `json:"expiry_date"`
-	Nameservers    string   `json:"nameservers"`
+	Registrar      *string  `json:"registrar"`
+	ExpiryDate     *string  `json:"expiry_date"`
+	Nameservers    *string  `json:"nameservers"`
 	AutoRenew      *bool    `json:"auto_renew"`
 	Status         string   `json:"status"`
-	Note           string   `json:"note"`
+	Note           *string  `json:"note"`
 	Group          *string  `json:"group"`
 	Tags           *string  `json:"tags"`
 	CertCount      *int     `json:"cert_count"`
