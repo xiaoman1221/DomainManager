@@ -140,7 +140,7 @@ var (
 
 // Version is the application release version shown in the UI and in scheduled
 // system-information pushes.
-const Version = "1.0.10"
+const Version = "1.0.11"
 
 func Load() {
 	godotenv.Load()
