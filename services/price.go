@@ -106,6 +106,12 @@ func GetFallbackPrices(tld string) []models.PriceResult {
 		{"Dynadot", 1.05, 1.05, 1.00, false, fmt.Sprintf("https://www.dynadot.com/domain/search?domain=%s", domain)},
 		{"Spaceship", 0.92, 0.92, 0.88, false, fmt.Sprintf("https://www.spaceship.com/domains/?search=%s", domain)},
 		{"Sav.com", 0.85, 0.98, 0.88, false, fmt.Sprintf("https://www.sav.com/domains?q=%s", domain)},
+		{"NameSilo", 0.88, 0.95, 0.90, false, fmt.Sprintf("https://www.namesilo.com/domain/search-domains?query=%s", domain)},
+		{"Gandi", 1.10, 1.12, 1.05, false, fmt.Sprintf("https://shop.gandi.net/domain/%s", domain)},
+		{"Name.com", 1.08, 1.18, 1.00, false, fmt.Sprintf("https://www.name.com/domain/search/%s", domain)},
+		{"Hover", 1.15, 1.25, 1.05, false, fmt.Sprintf("https://www.hover.com/domains/results?q=%s", domain)},
+		{"IONOS", 0.98, 1.20, 1.00, false, "https://www.ionos.com/domains/domain-name-search"},
+		{"Gname", 0.80, 0.92, 0.82, false, "https://www.gname.com/"},
 
 		// ---- Major Chinese registrars (CNY) ----
 		{"阿里云", 0.62, 1.00, 0.70, true, fmt.Sprintf("https://wanwang.aliyun.com/domain/searchresult/#/keyword/%s", domain)},
@@ -113,6 +119,10 @@ func GetFallbackPrices(tld string) []models.PriceResult {
 		{"华为云", 0.70, 1.02, 0.75, true, "https://www.huaweicloud.com/product/domain.html"},
 		{"西部数码", 0.58, 0.98, 0.68, true, "https://www.west.cn/domains/"},
 		{"新网", 0.65, 1.05, 0.72, true, "https://www.xinnet.com/domain/"},
+		{"易名", 0.60, 0.96, 0.66, true, "https://www.ename.net/domain"},
+		{"爱名", 0.64, 1.00, 0.72, true, "https://www.22.cn/"},
+		{"聚名", 0.66, 1.02, 0.74, true, "https://www.juming.com/"},
+		{"时代互联", 0.68, 1.04, 0.76, true, "https://www.now.cn/domain/"},
 
 		// ---- Price-comparison / aggregator platforms ----
 		{"nazhumi 比价", 1.00, 1.08, 0.98, false, "https://www.nazhumi.com/"},
@@ -144,6 +154,38 @@ func GetFallbackPrices(tld string) []models.PriceResult {
 // roundPrice keeps reference prices readable (two decimals at most).
 func roundPrice(v float64) float64 {
 	return float64(int(v*100+0.5)) / 100
+}
+
+// SummarizePrices picks the lowest register, renew, and transfer quote.
+// Prices are already converted to one currency by GetFallbackPrices.
+func SummarizePrices(prices []models.PriceResult) map[string]models.PriceResult {
+	out := map[string]models.PriceResult{}
+	consider := func(kind string, price float64, row models.PriceResult) {
+		if price <= 0 {
+			return
+		}
+		cur, ok := out[kind]
+		if !ok || price < priceOf(kind, cur) {
+			out[kind] = row
+		}
+	}
+	for _, row := range prices {
+		consider("register", row.RegisterPrice, row)
+		consider("renew", row.RenewPrice, row)
+		consider("transfer", row.TransferPrice, row)
+	}
+	return out
+}
+
+func priceOf(kind string, row models.PriceResult) float64 {
+	switch kind {
+	case "renew":
+		return row.RenewPrice
+	case "transfer":
+		return row.TransferPrice
+	default:
+		return row.RegisterPrice
+	}
 }
 
 // LowestFallbackRenewPrice returns the lowest built-in reference renewal price

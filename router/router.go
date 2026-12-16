@@ -111,6 +111,7 @@ func Setup() *gin.Engine {
 			certificates.GET("", handlers.ListCertificates)
 			certificates.GET("/stats", handlers.GetCertificateStats)
 			certificates.POST("", handlers.CreateCertificate)
+			certificates.POST("/maintain", handlers.MaintainCertificates)
 			certificates.GET("/certimate/config", middleware.AdminRequired(), handlers.GetCertimateConfig)
 			certificates.POST("/certimate/config", middleware.AdminRequired(), handlers.SaveCertimateConfig)
 			certificates.POST("/certimate/sync", middleware.AdminRequired(), handlers.SyncCertimateCertificates)

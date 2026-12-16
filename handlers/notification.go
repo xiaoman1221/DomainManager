@@ -3,6 +3,7 @@ package handlers
 import (
 	"log"
 	"net/http"
+	"time"
 
 	"DomainManager/database"
 	"DomainManager/models"
@@ -214,50 +215,37 @@ func GetNotificationTypes(c *gin.Context) {
 func SendDomainExpiryNotifications(c *gin.Context) {
 	userID := c.MustGet("user_id").(uint)
 
-	// Get all enabled notification channels
 	var channels []models.NotificationChannel
 	if err := database.DB.Where("user_id = ? AND enabled = ?", userID, true).Find(&channels).Error; err != nil || len(channels) == 0 {
 		c.JSON(http.StatusOK, gin.H{"message": "no enabled channels"})
 		return
 	}
+	chosen := services.SelectAlertChannels(channels)
+	if len(chosen) == 0 {
+		c.JSON(http.StatusOK, gin.H{"message": "no enabled channels"})
+		return
+	}
 
-	// Get domains expiring in 7 days
 	var domains []models.Domain
 	database.DB.Where("user_id = ? AND expiry_reminder = ? AND "+domainExpiring7SQL, userID, true).Find(&domains)
-
-	if len(domains) == 0 {
+	var certs []models.Certificate
+	database.DB.Where("user_id = ? AND "+certExpiring7SQL, userID).Find(&certs)
+	if len(domains) == 0 && len(certs) == 0 {
 		c.JSON(http.StatusOK, gin.H{"message": "no expiring domains"})
 		return
 	}
 
-	// Build notification content
-	title := "域名到期提醒"
-	content := "以下域名将在7天内到期：\n"
-	for _, d := range domains {
-		expiryStr := ""
-		if d.ExpiryDate != nil {
-			expiryStr = d.ExpiryDate.Format("2006-01-02")
+	notice := services.BuildExpiryNotice(domains, certs)
+	sent := services.DeliverChannels(chosen, notice.Title, notice.Content)
+	if sent > 0 {
+		now := time.Now()
+		if len(notice.DomainIDs) > 0 {
+			database.DB.Model(&models.Domain{}).Where("id IN ?", notice.DomainIDs).Update("expiry_reminded_at", now)
 		}
-		content += "- " + d.Name + " (到期: " + expiryStr + ")\n"
+		if len(notice.CertIDs) > 0 {
+			database.DB.Model(&models.Certificate{}).Where("id IN ?", notice.CertIDs).Update("reminded_at", now)
+		}
 	}
 
-	svc := services.NewNotificationService()
-	sent := 0
-	for _, ch := range channels {
-		logEntry := models.NotificationLog{
-			ChannelID: ch.ID,
-			Title:     title,
-			Content:   content,
-			Status:    "success",
-		}
-		if err := svc.SendByType(ch.Type, services.ApplyGlobalSMTPDefaults(ch.Type, ch.Config), title, content); err != nil {
-			logEntry.Status = "failed"
-			logEntry.Error = err.Error()
-		} else {
-			sent++
-		}
-		database.DB.Create(&logEntry)
-	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "notifications sent", "sent": sent, "total": len(channels)})
+	c.JSON(http.StatusOK, gin.H{"message": "notifications sent", "sent": sent, "total": len(chosen)})
 }

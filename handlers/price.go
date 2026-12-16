@@ -60,9 +60,10 @@ func ComparePrices(c *gin.Context) {
 	allPrices = append(allPrices, apiPrices...)
 
 	c.JSON(http.StatusOK, gin.H{
-		"domain": domain,
-		"tld":    tld,
-		"prices": allPrices,
+		"domain":  domain,
+		"tld":     tld,
+		"prices":  allPrices,
+		"summary": services.SummarizePrices(allPrices),
 	})
 }
 

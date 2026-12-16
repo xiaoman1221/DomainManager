@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"fmt"
 	"log"
 	"time"
 
@@ -16,6 +15,7 @@ func init() {
 
 func runDomainMaintenance() {
 	refreshAutoDomains()
+	services.MaintainAllCertificates()
 	sendDueExpiryReminders()
 }
 
@@ -51,47 +51,63 @@ func refreshAutoDomains() {
 }
 
 func sendDueExpiryReminders() {
-	var domains []models.Domain
-	database.DB.Where("expiry_reminder = ? AND "+domainExpiring7SQL+" AND (expiry_reminded_at IS NULL OR expiry_reminded_at < ?)",
-		true, time.Now().Add(-24*time.Hour)).Find(&domains)
-	if len(domains) == 0 {
+	if services.InQuietHours(time.Now()) {
 		return
 	}
-	byUser := map[uint][]models.Domain{}
-	for _, d := range domains {
-		byUser[d.UserID] = append(byUser[d.UserID], d)
+	cutoff := time.Now().Add(-24 * time.Hour)
+	var domains []models.Domain
+	database.DB.Where("expiry_reminder = ? AND "+domainExpiring7SQL+" AND (expiry_reminded_at IS NULL OR expiry_reminded_at < ?)",
+		true, cutoff).Find(&domains)
+	var certs []models.Certificate
+	database.DB.Where(certExpiring7SQL+" AND (reminded_at IS NULL OR reminded_at < ?)", cutoff).Find(&certs)
+	if len(domains) == 0 && len(certs) == 0 {
+		return
 	}
-	svc := services.NewNotificationService()
+
+	type bucket struct {
+		domains []models.Domain
+		certs   []models.Certificate
+	}
+	byUser := map[uint]*bucket{}
+	ensure := func(userID uint) *bucket {
+		b := byUser[userID]
+		if b == nil {
+			b = &bucket{}
+			byUser[userID] = b
+		}
+		return b
+	}
+	for _, d := range domains {
+		ensure(d.UserID).domains = append(ensure(d.UserID).domains, d)
+	}
+	for _, cert := range certs {
+		ensure(cert.UserID).certs = append(ensure(cert.UserID).certs, cert)
+	}
+
 	for userID, list := range byUser {
 		var channels []models.NotificationChannel
-		if err := database.DB.Where("user_id = ? AND enabled = ?", userID, true).Find(&channels).Error; err != nil || len(channels) == 0 {
+		if err := database.DB.Where("user_id = ? AND enabled = ?", userID, true).Find(&channels).Error; err != nil {
+			log.Printf("[scheduler] expiry channels for user %d: %v", userID, err)
 			continue
 		}
-		content := "以下域名将在7天内到期：\n"
-		ids := make([]uint, 0, len(list))
-		for _, d := range list {
-			expiry := ""
-			if d.ExpiryDate != nil {
-				expiry = d.ExpiryDate.In(time.Local).Format("2006-01-02")
-			}
-			content += fmt.Sprintf("- %s (到期: %s)\n", d.Name, expiry)
-			ids = append(ids, d.ID)
+		chosen := services.SelectAlertChannels(channels)
+		if len(chosen) == 0 {
+			continue
 		}
-		sent := 0
-		for _, ch := range channels {
-			cfg := services.ApplyGlobalSMTPDefaults(ch.Type, ch.Config)
-			if err := svc.SendByType(ch.Type, cfg, "域名到期提醒", content); err != nil {
-				log.Printf("[scheduler] expiry notify channel %d: %v", ch.ID, err)
-				continue
-			}
-			sent++
-		}
-		if sent == 0 {
+		notice := services.BuildExpiryNotice(list.domains, list.certs)
+		if services.DeliverChannels(chosen, notice.Title, notice.Content) == 0 {
 			continue
 		}
 		now := time.Now()
-		if err := database.DB.Model(&models.Domain{}).Where("id IN ?", ids).Update("expiry_reminded_at", now).Error; err != nil {
-			log.Printf("[scheduler] mark expiry reminded: %v", err)
+		if len(notice.DomainIDs) > 0 {
+			if err := database.DB.Model(&models.Domain{}).Where("id IN ?", notice.DomainIDs).Update("expiry_reminded_at", now).Error; err != nil {
+				log.Printf("[scheduler] mark domain expiry reminded: %v", err)
+			}
+		}
+		if len(notice.CertIDs) > 0 {
+			if err := database.DB.Model(&models.Certificate{}).Where("id IN ?", notice.CertIDs).Update("reminded_at", now).Error; err != nil {
+				log.Printf("[scheduler] mark certificate expiry reminded: %v", err)
+			}
 		}
 	}
 }

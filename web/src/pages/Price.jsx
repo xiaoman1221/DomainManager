@@ -15,6 +15,7 @@ export default function Price() {
   const [params] = useSearchParams()
   const [domain, setDomain] = useState('')
   const [prices, setPrices] = useState([])
+  const [summary, setSummary] = useState(null)
   const [freeNote, setFreeNote] = useState('')
   const [loading, setLoading] = useState(false)
   const [tlds, setTlds] = useState([])
@@ -29,6 +30,7 @@ export default function Price() {
     try {
       const res = await comparePrices({ domain: d })
       setPrices(res.prices || [])
+      setSummary(res.summary || null)
       if (res.free) {
         setFreeNote(`${res.domain} 使用免费公共后缀 .${res.tld}，没有商业注册或续费价格。`)
         notify('info', '这是免费二级域名，续费价为 0')
@@ -58,12 +60,31 @@ export default function Price() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params])
 
-  const isCheapest = (row) => {
-    const same = prices.filter((p) => p.currency === row.currency)
-    if (same.length <= 1) return false
-    const min = Math.min(...same.map((p) => Number(p.register_price)))
-    return Number(row.register_price) === min
+  const lowest = (field) => {
+    const nums = prices.map((p) => Number(p[field])).filter((n) => n > 0)
+    if (nums.length === 0) return null
+    return Math.min(...nums)
   }
+  const mins = {
+    register_price: lowest('register_price'),
+    renew_price: lowest('renew_price'),
+    transfer_price: lowest('transfer_price'),
+  }
+  const priceCell = (field, v, r, tag) => {
+    const n = Number(v)
+    const cheapest = prices.length > 1 && mins[field] != null && n === mins[field]
+    return (
+      <span>
+        <span className="price-num" style={field === 'register_price' ? { color: '#dc2626' } : undefined}>{fmt(v, r.currency)}</span>
+        {cheapest && <Tag color="success" style={{ marginLeft: 6, borderRadius: 4 }}>{tag}</Tag>}
+      </span>
+    )
+  }
+  const summaryCards = [
+    { key: 'register', field: 'register_price', label: '最低新注册' },
+    { key: 'renew', field: 'renew_price', label: '最低续费' },
+    { key: 'transfer', field: 'transfer_price', label: '最低转入' },
+  ]
 
   const columns = [
     {
@@ -80,16 +101,9 @@ export default function Price() {
       ),
     },
     { title: '后缀', dataIndex: 'tld', key: 'tld', width: 90, render: (v) => <Tag style={{ borderRadius: 4 }}>.{v}</Tag> },
-    { title: '注册价', dataIndex: 'register_price', key: 'register_price', align: 'right', width: 140, render: (v, r) => <span className="price-num" style={{ color: '#dc2626' }}>{fmt(v, r.currency)}</span> },
-    { title: '续费价', dataIndex: 'renew_price', key: 'renew_price', align: 'right', width: 140, render: (v, r) => <span className="price-num">{fmt(v, r.currency)}</span> },
-    { title: '转入价', dataIndex: 'transfer_price', key: 'transfer_price', align: 'right', width: 140, render: (v, r) => <span className="price-num">{fmt(v, r.currency)}</span> },
-    {
-      title: '',
-      key: 'cheapest',
-      width: 90,
-      align: 'center',
-      render: (_, r) => (isCheapest(r) ? <Tag color="success" style={{ borderRadius: 4 }}>最低价</Tag> : null),
-    },
+    { title: '新注册', dataIndex: 'register_price', key: 'register_price', align: 'right', width: 170, render: (v, r) => priceCell('register_price', v, r, '注册最低') },
+    { title: '续费', dataIndex: 'renew_price', key: 'renew_price', align: 'right', width: 170, render: (v, r) => priceCell('renew_price', v, r, '续费最低') },
+    { title: '转移', dataIndex: 'transfer_price', key: 'transfer_price', align: 'right', width: 170, render: (v, r) => priceCell('transfer_price', v, r, '转入最低') },
     {
       title: '',
       key: 'action',
@@ -101,7 +115,7 @@ export default function Price() {
 
   return (
     <div className="page">
-      <PageHead title="域名比价" sub="对比各注册商的注册 / 续费 / 转入价格。免费二级域名（如 .dpdns.org、.pp.ua、.eu.org）显示为免费。" />
+      <PageHead title="域名比价" sub="多家注册商对比新注册、续费、转移三种价格。免费二级域名（如 .dpdns.org、.pp.ua、.eu.org）显示为免费。" />
 
       <div className="panel mb-16">
         <div className="panel-body price-toolbar">
@@ -123,7 +137,24 @@ export default function Price() {
         <Alert type="info" showIcon closable={false} style={{ marginBottom: 16 }} message={freeNote} />
       )}
       {prices.length > 0 && (
-        <Alert type="warning" showIcon closable={false} style={{ marginBottom: 16 }} message="当前价格为估算参考价（非实时注册商报价），仅用于比价参考。" />
+        <Alert type="warning" showIcon closable={false} style={{ marginBottom: 16 }} message="当前价格为估算参考价（非实时注册商报价），已换算为人民币，仅用于比价参考。" />
+      )}
+
+      {prices.length > 0 && (
+        <div className="panel mb-16">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))' }}>
+            {summaryCards.map((card) => {
+              const row = summary?.[card.key]
+              return (
+                <div key={card.key} style={{ padding: '18px 24px' }}>
+                  <div className="faint" style={{ fontSize: 12, marginBottom: 4 }}>{card.label}</div>
+                  <div className="price-num" style={{ fontSize: 22, fontWeight: 650 }}>{row ? fmt(row[card.field], row.currency) : '-'}</div>
+                  <div style={{ marginTop: 4 }}>{row?.registrar || '-'}</div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
       )}
 
       <div className="panel">

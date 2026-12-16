@@ -11,4 +11,5 @@ const (
 	CertNotExpiredSQL = "(not_after IS NULL OR date(not_after, 'localtime') >= date('now', 'localtime'))"
 	CertPastSQL       = "(not_after IS NOT NULL AND date(not_after, 'localtime') < date('now', 'localtime'))"
 	CertExpiring30SQL = "(not_after IS NOT NULL AND date(not_after, 'localtime') >= date('now', 'localtime') AND date(not_after, 'localtime') <= date('now', 'localtime', '+30 days'))"
+	CertExpiring7SQL  = "(not_after IS NOT NULL AND date(not_after, 'localtime') >= date('now', 'localtime') AND date(not_after, 'localtime') <= date('now', 'localtime', '+7 days'))"
 )

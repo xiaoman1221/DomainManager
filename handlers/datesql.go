@@ -11,4 +11,5 @@ const (
 	certNotExpiredSQL = services.CertNotExpiredSQL
 	certPastSQL       = services.CertPastSQL
 	certExpiring30SQL = services.CertExpiring30SQL
+	certExpiring7SQL  = services.CertExpiring7SQL
 )

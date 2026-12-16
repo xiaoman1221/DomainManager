@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Table, Input, Select, Button, Popover, Checkbox, Space, Tag, Switch,
   Modal, Form, DatePicker, InputNumber, Tabs, Descriptions, Upload,
-  Popconfirm, Empty, Tooltip,
+  Popconfirm, Empty, Tooltip, Progress,
 } from 'antd'
 import {
   SearchOutlined, SettingOutlined, DownloadOutlined, UploadOutlined,
@@ -78,6 +78,7 @@ export default function Domains() {
   const [sortOrder, setSortOrder] = useState('DESC')
   const [selectedRowKeys, setSelectedRowKeys] = useState([])
   const [batchLoading, setBatchLoading] = useState(false)
+  const [batchProgress, setBatchProgress] = useState(null)
   const [visible, setVisible] = useState(() => loadColumnPrefs())
 
   // detail modal
@@ -295,64 +296,64 @@ export default function Domains() {
   }
 
   // ---- batch ----
-  const handleBatchRefresh = async () => {
+  const runBatch = async (title, ids, step) => {
+    const list = [...ids]
     setBatchLoading(true)
+    setBatchProgress({ title, current: 0, total: list.length })
     let ok = 0
     let fail = 0
-    for (const id of selectedRowKeys) {
+    for (let i = 0; i < list.length; i++) {
+      setBatchProgress({ title, current: i, total: list.length })
       try {
-        const res = await api.refreshDomainInfo(id)
-        if (res.whois_error || res.icp_error) fail++
+        const failed = await step(list[i])
+        if (failed) fail++
         else ok++
       } catch {
         fail++
       }
+      setBatchProgress({ title, current: i + 1, total: list.length })
     }
+    setBatchProgress(null)
     setBatchLoading(false)
+    return { ok, fail }
+  }
+
+  const handleBatchRefresh = async () => {
+    const { ok, fail } = await runBatch('批量刷新', selectedRowKeys, async (id) => {
+      const res = await api.refreshDomainInfo(id)
+      return !!(res.whois_error || res.icp_error)
+    })
     notify(fail ? 'warning' : 'success', `批量刷新完成：成功 ${ok}，失败 ${fail}`)
     fetchDomains()
   }
 
   const handleBatchPrice = async () => {
-    setBatchLoading(true)
-    try {
-      const res = await api.batchQueryRenewalPrice(selectedRowKeys)
-      const data = res.data || []
-      const ok = data.filter((d) => d.price > 0 || d.source === 'free').length
-      notify('success', `批量查价完成：成功 ${ok}，失败 ${data.length - ok}`)
-    } catch {
-      /* interceptor */
-    } finally {
-      setBatchLoading(false)
-      fetchDomains()
-    }
+    const { ok, fail } = await runBatch('批量查价', selectedRowKeys, async (id) => {
+      const res = await api.queryRenewalPrice(id)
+      return !(res.price > 0 || res.source === 'free')
+    })
+    notify(fail ? 'warning' : 'success', `批量查价完成：成功 ${ok}，失败 ${fail}`)
+    fetchDomains()
   }
 
   const handleBatchToggle = async (field, value) => {
-    setBatchLoading(true)
-    try {
-      await api.batchUpdateDomains(selectedRowKeys, { [field]: value })
-      notify('success', `已更新 ${selectedRowKeys.length} 个域名`)
-    } catch {
-      /* interceptor */
-    } finally {
-      setBatchLoading(false)
-      fetchDomains()
-    }
+    const { fail } = await runBatch('批量更新', selectedRowKeys, async (id) => {
+      await api.updateDomain(id, { [field]: value })
+      return false
+    })
+    notify(fail ? 'warning' : 'success', fail ? `已更新 ${selectedRowKeys.length - fail} 个，失败 ${fail} 个` : `已更新 ${selectedRowKeys.length} 个域名`)
+    fetchDomains()
   }
 
   const handleBatchDelete = async () => {
-    setBatchLoading(true)
-    try {
-      await api.batchDeleteDomains(selectedRowKeys)
-      notify('success', `已删除 ${selectedRowKeys.length} 个域名`)
-      setSelectedRowKeys([])
-    } catch {
-      /* interceptor */
-    } finally {
-      setBatchLoading(false)
-      fetchDomains()
-    }
+    const ids = [...selectedRowKeys]
+    const { ok, fail } = await runBatch('批量删除', ids, async (id) => {
+      await api.deleteDomain(id)
+      return false
+    })
+    setSelectedRowKeys([])
+    notify(fail ? 'warning' : 'success', `已删除 ${ok} 个域名${fail ? `，失败 ${fail} 个` : ''}`)
+    fetchDomains()
   }
 
   const onTableChange = (pagination, _filters, sorter, extra) => {
@@ -807,6 +808,27 @@ export default function Domains() {
               },
             ]} />
           </>
+        )}
+      </Modal>
+
+      <Modal
+        title={batchProgress?.title || '批量操作'}
+        open={!!batchProgress}
+        footer={null}
+        closable={false}
+        maskClosable={false}
+        width={420}
+      >
+        {batchProgress && (
+          <div style={{ padding: '8px 0 4px' }}>
+            <Progress
+              percent={batchProgress.total ? Math.round((batchProgress.current / batchProgress.total) * 100) : 0}
+              status={batchProgress.current >= batchProgress.total ? 'success' : 'active'}
+            />
+            <div className="faint" style={{ marginTop: 8 }}>
+              {batchProgress.current} / {batchProgress.total}
+            </div>
+          </div>
         )}
       </Modal>
     </div>

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -70,7 +71,10 @@ func RunDueScheduledTasks() {
 		if !IsScheduledTaskDue(t, now) {
 			continue
 		}
-		if err := RunScheduledTaskNow(t); err != nil {
+		if err := runScheduledTaskIfAwake(t); err != nil {
+			if errors.Is(err, ErrQuietHours) {
+				continue
+			}
 			log.Printf("[scheduler] task %d (%s) failed: %v", t.ID, t.Name, err)
 			continue
 		}
@@ -96,6 +100,15 @@ func taskInterval(minutes int) time.Duration {
 	return time.Duration(minutes) * time.Minute
 }
 
+// runScheduledTaskIfAwake skips automatic pushes during quiet hours without
+// recording last_run_at, so the task still runs once the window opens.
+func runScheduledTaskIfAwake(task models.ScheduledTask) error {
+	if InQuietHours(time.Now()) {
+		return ErrQuietHours
+	}
+	return RunScheduledTaskNow(task)
+}
+
 // RunScheduledTaskNow executes a task immediately and records the run time.
 func RunScheduledTaskNow(task models.ScheduledTask) error {
 	var err error
@@ -116,39 +129,20 @@ func RunScheduledTaskNow(task models.ScheduledTask) error {
 }
 
 // pushSystemInfoToUser builds the system-information report and sends it
-// through every enabled notification channel owned by the user.
+// through the user's digest channels (email when one is enabled).
 func pushSystemInfoToUser(userID uint) error {
 	var channels []models.NotificationChannel
 	if err := database.DB.Where("user_id = ? AND enabled = ?", userID, true).Find(&channels).Error; err != nil {
 		return err
 	}
-	if len(channels) == 0 {
-		return nil // nothing to send
+	chosen := SelectDigestChannels(channels)
+	if len(chosen) == 0 {
+		return nil
 	}
 
 	title := "系统信息定时推送"
 	content := BuildSystemInfoReport(userID)
-	svc := NewNotificationService()
-	failed := 0
-	for _, ch := range channels {
-		cfg := ApplyGlobalSMTPDefaults(ch.Type, ch.Config)
-		sendErr := svc.SendByType(ch.Type, cfg, title, content)
-		logEntry := models.NotificationLog{
-			ChannelID: ch.ID,
-			Title:     title,
-			Content:   content,
-			Status:    "success",
-		}
-		if sendErr != nil {
-			failed++
-			logEntry.Status = "failed"
-			logEntry.Error = sendErr.Error()
-		}
-		if dbErr := database.DB.Create(&logEntry).Error; dbErr != nil {
-			log.Printf("[scheduler] failed to save notification log: %v", dbErr)
-		}
-	}
-	if failed == len(channels) {
+	if DeliverChannels(chosen, title, content) == 0 {
 		return fmt.Errorf("all notification channels failed")
 	}
 	return nil

@@ -24,6 +24,9 @@ type Certificate struct {
 	PrivateKey         string         `json:"private_key" gorm:"type:text"`
 	Note               string         `json:"note" gorm:"size:512"`
 	Status             string         `json:"status" gorm:"size:32;default:'active'"`
+	MatchedDomainID    uint           `json:"matched_domain_id" gorm:"index;default:0"`
+	MatchedDomainName  string         `json:"matched_domain_name,omitempty" gorm:"-"`
+	RemindedAt         *time.Time     `json:"reminded_at"`
 	CreatedAt          time.Time      `json:"created_at"`
 	UpdatedAt          time.Time      `json:"updated_at"`
 	DeletedAt          gorm.DeletedAt `json:"-" gorm:"index"`

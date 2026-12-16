@@ -198,7 +198,7 @@ export default function Notifications() {
     try {
       const res = await api.sendExpiryNotifications()
       if (res.message === 'no enabled channels') notify('warning', '没有已启用的通知渠道')
-      else if (res.message === 'no expiring domains') notify('warning', '没有 7 天内到期且开启提醒的域名')
+      else if (res.message === 'no expiring domains') notify('warning', '没有 7 天内到期且开启提醒的域名，也没有 7 天内到期的证书')
       else if (!res.sent) notify('warning', '没有渠道发送成功')
       else notify('success', `到期提醒已发送，成功 ${res.sent} 个渠道`)
       await fetchLogs()
@@ -363,7 +363,7 @@ export default function Notifications() {
               label: `定时推送`,
               children: (
                 <div>
-                  <Alert type="info" showIcon style={{ marginBottom: 16 }} message="定时推送系统信息将使用您已启用的通知渠道发送（您的域名/证书数量、30天内到期、注册商、系统版本）；没有启用渠道时不会发送。" />
+                  <Alert type="info" showIcon style={{ marginBottom: 16 }} message="系统信息优先发到邮件；没有邮件渠道时才发到已启用的 Bark、Telegram 或 Webhook。自动推送（含到期提醒）只在每天 8:00 到 22:00 发出，夜间会推迟到白天，不会记成已发送。到期提醒优先发到 Bark 和 Telegram，没有手机渠道时改用邮件，再没有才用 Webhook。手动「发送到期提醒」不受夜间限制，并同时包含 7 天内到期的域名和证书。" />
                   <Table rowKey="id" columns={scheduleColumns} dataSource={schedules} loading={schedLoading} size="middle" pagination={false} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无定时推送任务，点击右上角「新建定时推送」创建" /> }} />
                 </div>
               ),

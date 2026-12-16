@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Table, Button, Modal, Form, Input, Select, Tag, Descriptions, Popconfirm, Empty, Statistic, Alert } from 'antd'
-import { PlusOutlined, SettingOutlined, SyncOutlined, DeleteOutlined, EyeOutlined } from '@ant-design/icons'
+import { PlusOutlined, SettingOutlined, SyncOutlined, DeleteOutlined, EyeOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import * as api from '../api/certificate'
 import { useAuth } from '../context/AuthContext'
 import { notify } from '../utils/toast'
@@ -31,6 +31,7 @@ export default function Certificates() {
   const [configForm] = Form.useForm()
   const [savingConfig, setSavingConfig] = useState(false)
   const [syncing, setSyncing] = useState(false)
+  const [maintaining, setMaintaining] = useState(false)
 
   const fetchCerts = async () => {
     setLoading(true)
@@ -107,6 +108,22 @@ export default function Certificates() {
     fetchStats()
   }
 
+  const handleMaintain = async () => {
+    setMaintaining(true)
+    try {
+      const res = await api.maintainCertificates()
+      const parts = [`刷新 ${res.refreshed || 0}`, `匹配 ${res.matched || 0}`, `去重 ${res.removed || 0}`]
+      if (res.synced) parts.push(`同步 ${res.synced}`)
+      notify('success', `整理完成：${parts.join('，')}`)
+      fetchCerts()
+      fetchStats()
+    } catch {
+      /* interceptor */
+    } finally {
+      setMaintaining(false)
+    }
+  }
+
   const handleSync = async () => {
     setSyncing(true)
     try {
@@ -158,6 +175,7 @@ export default function Certificates() {
     { title: '密钥算法', dataIndex: 'key_algorithm', key: 'key_algorithm', width: 110, responsive: ['md'], render: (v) => <Tag style={{ borderRadius: 4 }}>{v || '-'}</Tag> },
     { title: '生效时间', dataIndex: 'not_before', key: 'not_before', width: 115, responsive: ['md'], render: fmtDate },
     { title: '到期时间', dataIndex: 'not_after', key: 'not_after', width: 115, render: (v, r) => <span style={expiryClass(r)}>{fmtDate(v)}</span> },
+    { title: '匹配域名', dataIndex: 'matched_domain_name', key: 'matched_domain_name', width: 160, render: (v) => v || <span className="faint">未匹配</span> },
     { title: '状态', dataIndex: 'status', key: 'status', width: 90, render: (v) => <Tag color={v === 'active' ? 'success' : 'error'} style={{ borderRadius: 4 }}>{v === 'active' ? '正常' : '已过期'}</Tag> },
     { title: '来源', dataIndex: 'source', key: 'source', width: 100, responsive: ['md'], render: (v) => <Tag color={v === 'certimate' ? 'blue' : 'default'} style={{ borderRadius: 4 }}>{v === 'certimate' ? 'Certimate' : v || '手动'}</Tag> },
     {
@@ -181,7 +199,7 @@ export default function Certificates() {
     <div className="page">
       <PageHead
         title="证书管理"
-        sub="跟踪 SSL 证书生命周期，支持与 Certimate 同步"
+        sub="跟踪 SSL 证书生命周期。自动整理会刷新到期状态、按域名匹配并去掉重复证书；已配置 Certimate 时管理员会顺带同步。"
         actions={<>
           <Input.Search allowClear placeholder="搜索域名或颁发者" style={{ width: 240 }} value={kwInput} onChange={(e) => { setKwInput(e.target.value); if (!e.target.value) setKeyword('') }} onSearch={(v) => setKeyword(v)} />
           <Select
@@ -193,6 +211,7 @@ export default function Certificates() {
               { value: 'expiring_30', label: '30天内到期' },
             ]}
           />
+          <Button icon={<ThunderboltOutlined />} loading={maintaining} onClick={handleMaintain}>自动整理</Button>
           {isAdmin && (
             <>
               <Button icon={<SettingOutlined />} onClick={openConfig}>Certimate 配置</Button>
@@ -215,7 +234,7 @@ export default function Certificates() {
       )}
 
       <div className="panel">
-        <Table rowKey="id" columns={columns} dataSource={certs} loading={loading} size="middle" scroll={{ x: 1100 }} pagination={{ current: page, pageSize: 20, onChange: setPage, showTotal: (t) => `共 ${t} 条` }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无证书" /> }} />
+        <Table rowKey="id" columns={columns} dataSource={certs} loading={loading} size="middle" scroll={{ x: 1260 }} pagination={{ current: page, pageSize: 20, onChange: setPage, showTotal: (t) => `共 ${t} 条` }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无证书" /> }} />
       </div>
 
       <Modal title={editing ? '编辑证书' : '添加证书'} open={dialogOpen} onOk={handleSave} onCancel={() => setDialogOpen(false)} confirmLoading={submitLoading} width={620} destroyOnClose>
@@ -259,6 +278,7 @@ export default function Certificates() {
             <Descriptions.Item label="Subject Alt Names">{detail.subject_alt_names || '-'}</Descriptions.Item>
             <Descriptions.Item label="密钥算法">{detail.key_algorithm || '-'}</Descriptions.Item>
             <Descriptions.Item label="签名算法">{detail.signature_algorithm || '-'}</Descriptions.Item>
+            <Descriptions.Item label="匹配域名">{detail.matched_domain_name || '未匹配'}</Descriptions.Item>
             <Descriptions.Item label="状态"><Tag color={detail.status === 'active' ? 'success' : 'error'}>{detail.status === 'active' ? '正常' : '已过期'}</Tag></Descriptions.Item>
             <Descriptions.Item label="来源">{detail.source || '-'}</Descriptions.Item>
             <Descriptions.Item label="备注">{detail.note || '-'}</Descriptions.Item>

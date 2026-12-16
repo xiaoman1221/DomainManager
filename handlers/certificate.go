@@ -36,8 +36,54 @@ func ListCertificates(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list certificates"})
 		return
 	}
+	fillMatchedDomainNames(userID, certs)
 
 	c.JSON(http.StatusOK, gin.H{"data": certs, "total": len(certs)})
+}
+
+func fillMatchedDomainNames(userID uint, certs []models.Certificate) {
+	ids := make([]uint, 0, len(certs))
+	seen := map[uint]bool{}
+	for _, cert := range certs {
+		if cert.MatchedDomainID == 0 || seen[cert.MatchedDomainID] {
+			continue
+		}
+		seen[cert.MatchedDomainID] = true
+		ids = append(ids, cert.MatchedDomainID)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	var domains []models.Domain
+	database.DB.Where("user_id = ? AND id IN ?", userID, ids).Find(&domains)
+	names := map[uint]string{}
+	for _, domain := range domains {
+		names[domain.ID] = domain.Name
+	}
+	for i := range certs {
+		certs[i].MatchedDomainName = names[certs[i].MatchedDomainID]
+	}
+}
+
+func MaintainCertificates(c *gin.Context) {
+	userID := c.MustGet("user_id").(uint)
+	var user models.User
+	if err := database.DB.First(&user, userID).Error; err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user"})
+		return
+	}
+	result, err := services.MaintainUserCertificates(userID, user.RoleGroup == "admin")
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "certificate maintenance failed"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"message":   "maintained",
+		"refreshed": result.Refreshed,
+		"matched":   result.Matched,
+		"removed":   result.Removed,
+		"synced":    result.Synced,
+	})
 }
 
 func GetCertificate(c *gin.Context) {
@@ -211,6 +257,10 @@ func SyncCertimateCertificates(c *gin.Context) {
 	total, err := svc.SyncCertificates(userID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "sync failed: " + err.Error()})
+		return
+	}
+	if _, err := services.MaintainUserCertificates(userID, false); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "sync saved, but certificate maintenance failed"})
 		return
 	}
 
