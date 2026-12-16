@@ -10,6 +10,18 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const maxScheduledIntervalMinutes = 366 * 24 * 60
+
+func clampInterval(minutes int) int {
+	if minutes <= 0 {
+		return models.ScheduledTaskIntervalDefault
+	}
+	if minutes > maxScheduledIntervalMinutes {
+		return maxScheduledIntervalMinutes
+	}
+	return minutes
+}
+
 // ListScheduledTasks returns the current user's scheduled tasks.
 // GET /api/notifications/schedules
 func ListScheduledTasks(c *gin.Context) {
@@ -41,10 +53,7 @@ func CreateScheduledTask(c *gin.Context) {
 		return
 	}
 
-	interval := req.IntervalMinutes
-	if interval <= 0 {
-		interval = models.ScheduledTaskIntervalDefault
-	}
+	interval := clampInterval(req.IntervalMinutes)
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -94,7 +103,7 @@ func UpdateScheduledTask(c *gin.Context) {
 		task.Enabled = *req.Enabled
 	}
 	if req.IntervalMinutes > 0 {
-		task.IntervalMinutes = req.IntervalMinutes
+		task.IntervalMinutes = clampInterval(req.IntervalMinutes)
 	}
 
 	if err := database.DB.Save(&task).Error; err != nil {

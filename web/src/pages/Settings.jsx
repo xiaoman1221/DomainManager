@@ -96,7 +96,7 @@ export default function Settings() {
   // Refresh the channel list whenever the active login service changes so the
   // "启用登录方式" checkboxes always match the selected provider.
   useEffect(() => {
-    authApi.getOauthProviders().then((res) => {
+    authApi.getOauthProviders(oauthProvider).then((res) => {
       if (res?.enabled) setOauthProviders(res.providers || [])
     }).catch(() => {})
   }, [oauthProvider])

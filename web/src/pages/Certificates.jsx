@@ -19,6 +19,7 @@ export default function Certificates() {
   const [kwInput, setKwInput] = useState('')
   const [keyword, setKeyword] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
+  const [page, setPage] = useState(1)
 
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState(null)
@@ -47,6 +48,10 @@ export default function Certificates() {
     fetchCerts()
     fetchStats()
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keyword, statusFilter])
+
+  useEffect(() => {
+    setPage(1)
   }, [keyword, statusFilter])
 
   const openDialog = (row) => {
@@ -178,7 +183,7 @@ export default function Certificates() {
         title="证书管理"
         sub="跟踪 SSL 证书生命周期，支持与 Certimate 同步"
         actions={<>
-          <Input.Search allowClear placeholder="搜索域名或颁发者" style={{ width: 240 }} value={kwInput} onChange={(e) => setKwInput(e.target.value)} onSearch={(v) => setKeyword(v)} />
+          <Input.Search allowClear placeholder="搜索域名或颁发者" style={{ width: 240 }} value={kwInput} onChange={(e) => { setKwInput(e.target.value); if (!e.target.value) setKeyword('') }} onSearch={(v) => setKeyword(v)} />
           <Select
             allowClear placeholder="状态筛选" style={{ width: 140 }} value={statusFilter || undefined}
             onChange={(v) => setStatusFilter(v || '')}
@@ -210,7 +215,7 @@ export default function Certificates() {
       )}
 
       <div className="panel">
-        <Table rowKey="id" columns={columns} dataSource={certs} loading={loading} size="middle" scroll={{ x: 1100 }} pagination={{ pageSize: 20, showTotal: (t) => `共 ${t} 条` }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无证书" /> }} />
+        <Table rowKey="id" columns={columns} dataSource={certs} loading={loading} size="middle" scroll={{ x: 1100 }} pagination={{ current: page, pageSize: 20, onChange: setPage, showTotal: (t) => `共 ${t} 条` }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无证书" /> }} />
       </div>
 
       <Modal title={editing ? '编辑证书' : '添加证书'} open={dialogOpen} onOk={handleSave} onCancel={() => setDialogOpen(false)} confirmLoading={submitLoading} width={620} destroyOnClose>

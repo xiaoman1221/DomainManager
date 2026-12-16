@@ -86,16 +86,18 @@ func (s *NotificationService) SendBark(config BarkConfig, title, body string) er
 		return fmt.Errorf("failed to marshal bark payload: %w", err)
 	}
 
-	apiURL := fmt.Sprintf("%s/%s", server, config.Key)
-	resp, err := notificationHTTPClient.Post(apiURL, "application/json", bytes.NewBuffer(jsonData))
+	if _, err := ValidatePublicURL(server); err != nil {
+		return fmt.Errorf("notification delivery failed")
+	}
+	apiURL := fmt.Sprintf("%s/%s", strings.TrimRight(server, "/"), config.Key)
+	resp, err := NewPublicHTTPClient(10 * time.Second).Post(apiURL, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
-		return fmt.Errorf("failed to send bark notification: %w", err)
+		return fmt.Errorf("notification delivery failed")
 	}
 	defer resp.Body.Close()
-
-	bodyResp, _ := io.ReadAll(resp.Body)
+	io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("bark API returned status %d: %s", resp.StatusCode, string(bodyResp))
+		return fmt.Errorf("notification delivery failed")
 	}
 
 	return nil
@@ -138,9 +140,15 @@ func (s *NotificationService) SendWebhook(config WebhookConfig, title, body stri
 		return fmt.Errorf("webhook URL is required")
 	}
 
-	method := config.Method
+	method := strings.ToUpper(config.Method)
 	if method == "" {
 		method = "POST"
+	}
+	if method != "POST" && method != "GET" {
+		return fmt.Errorf("notification delivery failed")
+	}
+	if _, err := ValidatePublicURL(config.URL); err != nil {
+		return fmt.Errorf("notification delivery failed")
 	}
 
 	payload := map[string]string{
@@ -160,16 +168,14 @@ func (s *NotificationService) SendWebhook(config WebhookConfig, title, body stri
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := NewPublicHTTPClient(10 * time.Second).Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to send webhook: %w", err)
+		return fmt.Errorf("notification delivery failed")
 	}
 	defer resp.Body.Close()
-
+	io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode >= 400 {
-		bodyResp, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("webhook returned status %d: %s", resp.StatusCode, string(bodyResp))
+		return fmt.Errorf("notification delivery failed")
 	}
 
 	return nil
@@ -194,14 +200,15 @@ func (s *NotificationService) SendEmail(config EmailConfig, subject, body string
 
 	addr := net.JoinHostPort(config.SMTPHost, config.SMTPPort)
 	tlsConfig := &tls.Config{ServerName: config.SMTPHost}
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
 
-	// Port 465 uses implicit TLS; other ports use plain text + STARTTLS.
+	// Port 465 is implicit TLS. Other ports follow UseTLS: on means STARTTLS, off stays plain.
 	var conn net.Conn
 	var err error
 	if config.SMTPPort == "465" {
-		conn, err = tls.Dial("tcp", addr, tlsConfig)
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsConfig)
 	} else {
-		conn, err = net.DialTimeout("tcp", addr, 10*time.Second)
+		conn, err = dialer.Dial("tcp", addr)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to connect to SMTP server: %w", err)
@@ -214,11 +221,9 @@ func (s *NotificationService) SendEmail(config EmailConfig, subject, body string
 	}
 	defer client.Close()
 
-	if config.SMTPPort != "465" {
-		if ok, _ := client.Extension("STARTTLS"); ok {
-			if err := client.StartTLS(tlsConfig); err != nil {
-				return fmt.Errorf("failed to start TLS: %w", err)
-			}
+	if config.SMTPPort != "465" && config.UseTLS {
+		if err := client.StartTLS(tlsConfig); err != nil {
+			return fmt.Errorf("failed to start TLS: %w", err)
 		}
 	}
 
@@ -335,4 +340,25 @@ func ApplyGlobalSMTPDefaults(channelType, configStr string) string {
 		return configStr
 	}
 	return string(out)
+}
+
+// RestrictGlobalSMTPTest forces a test that falls back to the system SMTP
+// account to the signed-in user's own address.
+func RestrictGlobalSMTPTest(configStr, userEmail string) (string, error) {
+	var cfg EmailConfig
+	if err := json.Unmarshal([]byte(configStr), &cfg); err != nil {
+		return configStr, nil
+	}
+	if strings.TrimSpace(cfg.SMTPHost) != "" {
+		return configStr, nil
+	}
+	if strings.TrimSpace(userEmail) == "" {
+		return "", fmt.Errorf("使用系统 SMTP 时，测试邮件只能发给当前账号邮箱")
+	}
+	cfg.To = strings.TrimSpace(userEmail)
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
 }

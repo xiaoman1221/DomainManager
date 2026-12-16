@@ -9,6 +9,7 @@ type csvColumnMap map[string]int
 func newCSVColumnMap(header []string) csvColumnMap {
 	m := make(csvColumnMap, len(header))
 	for i, h := range header {
+		h = strings.TrimPrefix(h, "\uFEFF")
 		m[strings.TrimSpace(h)] = i
 	}
 	return m

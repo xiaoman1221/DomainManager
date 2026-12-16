@@ -67,7 +67,7 @@ func RainbowProviders() ([]OauthGoProvider, error) {
 }
 
 // RainbowLoginURL requests a third-party authorization URL for the given type.
-func RainbowLoginURL(loginType, redirectURI string) (string, error) {
+func RainbowLoginURL(loginType, redirectURI, state string) (string, error) {
 	if !RainbowEnabled() {
 		return "", ErrOauthGoNotConfigured
 	}
@@ -78,6 +78,9 @@ func RainbowLoginURL(loginType, redirectURI string) (string, error) {
 	q.Set("appkey", config.AppConfig.RainbowAppKey)
 	q.Set("type", loginType)
 	q.Set("redirect_uri", redirectURI)
+	if state != "" {
+		q.Set("state", state)
+	}
 
 	apiURL := strings.TrimRight(config.AppConfig.RainbowBaseURL, "/") + "/connect.php?" + q.Encode()
 	client := &http.Client{Timeout: rainbowTimeout}
@@ -100,7 +103,7 @@ func RainbowLoginURL(loginType, redirectURI string) (string, error) {
 		return "", fmt.Errorf("failed to parse 彩虹登录 response: %w", err)
 	}
 	if res.Code != 0 {
-		return "", fmt.Errorf("彩虹登录 login failed: %s", firstNonEmptyRainbow(res.Msg, "未知错误"))
+		return "", fmt.Errorf("彩虹登录 login failed: %s", FirstNonEmpty(res.Msg, "未知错误"))
 	}
 	if res.URL == "" {
 		return "", errors.New("彩虹登录 returned an empty authorization url")
@@ -144,7 +147,7 @@ func RainbowUserInfo(loginType, code string) (*OauthGoProfile, error) {
 		return nil, ErrOauthGoPending
 	}
 	if res.Code != 0 {
-		return nil, fmt.Errorf("彩虹登录 callback failed: %s", firstNonEmptyRainbow(res.Msg, "未知错误"))
+		return nil, fmt.Errorf("彩虹登录 callback failed: %s", FirstNonEmpty(res.Msg, "未知错误"))
 	}
 	if res.SocialUID == "" {
 		return nil, errors.New("彩虹登录 returned empty social_uid")
@@ -161,11 +164,3 @@ func RainbowUserInfo(loginType, code string) (*OauthGoProfile, error) {
 	}, nil
 }
 
-func firstNonEmptyRainbow(values ...string) string {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return v
-		}
-	}
-	return ""
-}

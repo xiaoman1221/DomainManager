@@ -167,13 +167,17 @@ func OauthGoProviders() ([]OauthGoProvider, error) {
 }
 
 // OauthGoLoginURL requests a third-party authorization URL for the given type.
-func OauthGoLoginURL(loginType, redirectURI string) (string, error) {
-	res, err := oauthGoPost("/api/v1/oauth/login", map[string]string{
+func OauthGoLoginURL(loginType, redirectURI, state string) (string, error) {
+	body := map[string]string{
 		"appid":        config.AppConfig.OauthGoAppID,
 		"appkey":       config.AppConfig.OauthGoAppKey,
 		"type":         loginType,
 		"redirect_uri": redirectURI,
-	})
+	}
+	if state != "" {
+		body["state"] = state
+	}
+	res, err := oauthGoPost("/api/v1/oauth/login", body)
 	if err != nil {
 		return "", err
 	}

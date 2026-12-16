@@ -32,9 +32,9 @@ func uaWhoisServer() string {
 	return uaWhoisServerDefault
 }
 
-// QueryUaWhois queries the UANIC whois server for a .ua zone domain. Since
-// *.pp.ua subdomains share the pp.ua zone record, the base second-level domain
-// (pp.ua) is queried and the result is attributed to the requested subdomain.
+// QueryUaWhois queries the UANIC whois server for the domain itself. The
+// pp.ua zone record is not substituted, because its expiry and contacts are
+// not the subdomain's registration.
 func QueryUaWhois(domain string) (*WhoisInfo, error) {
 	domain, err := ValidateDomainName(domain)
 	if err != nil {
@@ -42,9 +42,6 @@ func QueryUaWhois(domain string) (*WhoisInfo, error) {
 	}
 
 	query := domain
-	if IsPPUADomain(domain) {
-		query = "pp.ua"
-	}
 
 	server := uaWhoisServer()
 	conn, err := net.DialTimeout("tcp", server, 10*time.Second)

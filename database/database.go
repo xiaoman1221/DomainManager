@@ -115,7 +115,10 @@ func migrateUserRoleGroups() {
 
 func seedAdmin() {
 	var count int64
-	DB.Model(&models.User{}).Where("username = ?", "admin").Count(&count)
+	// Only bootstrap an admin on a completely empty user table. Recreating
+	// admin/123456 whenever that username is missing would resurrect a public
+	// password after the account was deleted.
+	DB.Model(&models.User{}).Count(&count)
 	if count > 0 {
 		return
 	}

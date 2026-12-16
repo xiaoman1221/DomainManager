@@ -13,4 +13,3 @@ export const batchDeleteDomains = (ids) => request.post('/domains/batch-delete',
 export const batchUpdateDomains = (ids, fields) => request.post('/domains/batch-update', { ids, fields })
 export const exportDomains = () => request.get('/domains/export', { responseType: 'blob' })
 export const importDomainsCSV = (formData) => request.post('/domains/import', formData, { headers: { 'Content-Type': 'multipart/form-data' } })
-export const getDigitalPlatSuffixes = () => request.get('/whois/digitalplat-suffixes')

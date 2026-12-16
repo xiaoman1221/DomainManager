@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/joho/godotenv"
 )
@@ -126,9 +127,16 @@ type Config struct {
 
 	// DBSettings holds every DB-backed setting key -> value (loaded after DB init).
 	DBSettings map[string]string
+
+	// TrustedProxies lists reverse proxies whose X-Forwarded-For may be trusted.
+	// Empty means forwarded headers are ignored and the TCP peer is the client.
+	TrustedProxies []string
 }
 
-var AppConfig *Config
+var (
+	AppConfig  *Config
+	settingsMu sync.RWMutex
+)
 
 // Version is the application release version shown in the UI and in scheduled
 // system-information pushes.
@@ -156,6 +164,7 @@ func Load() {
 		RainbowAppKey:      os.Getenv("RAINBOW_APP_KEY"),
 		RainbowRedirectURI: getEnv("RAINBOW_REDIRECT_URI", ""),
 		DBSettings:         map[string]string{},
+		TrustedProxies:     splitCSV(os.Getenv("TRUSTED_PROXIES")),
 	}
 
 	RefreshOauthEnabled()
@@ -172,6 +181,8 @@ func Load() {
 
 // GetSetting returns a DB-backed setting value (empty when unset).
 func GetSetting(key string) string {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
 	if AppConfig == nil || AppConfig.DBSettings == nil {
 		return ""
 	}
@@ -210,6 +221,8 @@ func RefreshOauthEnabled() {
 // the system_settings table). Every known DB setting is also kept in
 // AppConfig.DBSettings for runtime access.
 func ApplyDBSettings(values map[string]string) {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
 	if AppConfig == nil {
 		return
 	}
@@ -322,4 +335,22 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func splitCSV(v string) []string {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

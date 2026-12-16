@@ -2,16 +2,18 @@ package handlers
 
 import (
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"DomainManager/database"
 	"DomainManager/models"
+	"DomainManager/services"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func CreateDomain(c *gin.Context) {
@@ -32,15 +34,16 @@ func CreateDomain(c *gin.Context) {
 		Note:        req.Note,
 		Group:       req.Group,
 		Tags:        req.Tags,
+		CertCount:   req.CertCount,
 	}
 
 	if req.ExpiryDate != "" {
-		t, err := time.Parse("2006-01-02", req.ExpiryDate)
-		if err != nil {
+		t, err := services.ParseLocalDate(req.ExpiryDate)
+		if err != nil || t == nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid expiry_date format, use YYYY-MM-DD"})
 			return
 		}
-		domain.ExpiryDate = &t
+		domain.ExpiryDate = t
 	}
 
 	if err := database.DB.Create(&domain).Error; err != nil {
@@ -59,18 +62,15 @@ func ListDomains(c *gin.Context) {
 	if status := c.Query("status"); status != "" {
 		switch status {
 		case "active":
-			query = query.Where("status = ?", "active")
+			query = query.Where("status = ? AND "+domainNotExpiredSQL, "active")
 		case "expired":
-			now := time.Now()
-			query = query.Where("(status = ? OR (expiry_date IS NOT NULL AND expiry_date < ?))", "expired", now)
+			query = query.Where("(status = ? OR "+domainPastSQL+")", "expired")
 		case "expiring_30":
-			now := time.Now()
-			limit := now.AddDate(0, 0, 30)
-			query = query.Where("expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ?", now, limit)
+			query = query.Where(domainExpiring30SQL)
 		case "icp_registered":
 			query = query.Where("icp_status = ?", "registered")
 		case "icp_not_registered":
-			query = query.Where("icp_status = ? OR icp_status = ? OR icp_status IS NULL", "not_found", "failed")
+			query = query.Where("icp_status = ? OR icp_status = ?", "not_found", "unknown")
 		}
 	}
 	if keyword := c.Query("keyword"); keyword != "" {
@@ -156,12 +156,12 @@ func UpdateDomain(c *gin.Context) {
 		if *req.ExpiryDate == "" {
 			updates["expiry_date"] = nil
 		} else {
-			t, err := time.Parse("2006-01-02", *req.ExpiryDate)
-			if err != nil {
+			t, err := services.ParseLocalDate(*req.ExpiryDate)
+			if err != nil || t == nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid expiry_date format"})
 				return
 			}
-			updates["expiry_date"] = t
+			updates["expiry_date"] = *t
 		}
 	}
 	if req.Nameservers != nil {
@@ -281,14 +281,12 @@ func GetDomainStats(c *gin.Context) {
 	var expiringSoon int64
 
 	database.DB.Model(&models.Domain{}).Where("user_id = ?", userID).Count(&total)
-	now := time.Now()
 	database.DB.Model(&models.Domain{}).
-		Where("user_id = ? AND status = ? AND (expiry_date IS NULL OR expiry_date >= ?)", userID, "active", now).
+		Where("user_id = ? AND status = ? AND "+domainNotExpiredSQL, userID, "active").
 		Count(&active)
 
-	oneMonthLater := now.AddDate(0, 1, 0)
 	database.DB.Model(&models.Domain{}).
-		Where("user_id = ? AND expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ?", userID, now, oneMonthLater).
+		Where("user_id = ? AND "+domainExpiring30SQL, userID).
 		Count(&expiringSoon)
 
 	c.JSON(http.StatusOK, gin.H{
@@ -376,8 +374,8 @@ func ImportDomainsCSV(c *gin.Context) {
 				updates["registrar"] = reg
 			}
 			if expiry := getCol(row, "到期时间"); expiry != "" {
-				if t, err := time.Parse("2006-01-02", expiry); err == nil {
-					updates["expiry_date"] = t
+				if t, err := services.ParseLocalDate(expiry); err == nil && t != nil {
+					updates["expiry_date"] = *t
 				}
 			}
 			if g := getCol(row, "分组"); g != "" {
@@ -400,8 +398,16 @@ func ImportDomainsCSV(c *gin.Context) {
 					updates["cert_count"] = v
 				}
 			}
-			database.DB.Model(&existing).Updates(updates)
+			if len(updates) > 0 {
+				if err := database.DB.Model(&existing).Updates(updates).Error; err != nil {
+					skipped++
+					continue
+				}
+			}
 			updated++
+		} else if !errors.Is(result.Error, gorm.ErrRecordNotFound) {
+			skipped++
+			continue
 		} else {
 			newDomain := models.Domain{
 				UserID:      userID,
@@ -414,8 +420,8 @@ func ImportDomainsCSV(c *gin.Context) {
 				Nameservers: getCol(row, "NS服务器"),
 			}
 			if expiry := getCol(row, "到期时间"); expiry != "" {
-				if t, err := time.Parse("2006-01-02", expiry); err == nil {
-					newDomain.ExpiryDate = &t
+				if t, err := services.ParseLocalDate(expiry); err == nil && t != nil {
+					newDomain.ExpiryDate = t
 				}
 			}
 			if ar := getCol(row, "自动续费"); ar == "true" || ar == "TRUE" || ar == "1" {
@@ -426,7 +432,10 @@ func ImportDomainsCSV(c *gin.Context) {
 					newDomain.CertCount = v
 				}
 			}
-			database.DB.Create(&newDomain)
+			if err := database.DB.Create(&newDomain).Error; err != nil {
+				skipped++
+				continue
+			}
 			imported++
 		}
 	}

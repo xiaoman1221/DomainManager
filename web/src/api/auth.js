@@ -5,7 +5,7 @@ export const register = (data) => request.post('/auth/register', data)
 export const getProfile = () => request.get('/auth/profile')
 
 // OauthGo third-party login (https://o.1v.fit/docs)
-export const getOauthProviders = () => request.get('/auth/oauth/providers')
+export const getOauthProviders = (provider) => request.get('/auth/oauth/providers', { params: provider ? { provider } : {} })
 export const oauthLogin = (type) => request.post('/auth/oauth/login', { type })
 export const redeemOauthTicket = (ticket) => request.post('/auth/oauth/ticket', { ticket })
 

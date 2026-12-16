@@ -52,7 +52,7 @@ func TestBuildSystemInfoReport(t *testing.T) {
 	database.DB.Create(&models.Domain{UserID: 1, Name: "example.com", Status: "active"})
 	database.DB.Create(&models.Certificate{UserID: 1, Domain: "example.com", Status: "active"})
 
-	report := BuildSystemInfoReport()
+	report := BuildSystemInfoReport(1)
 	if !strings.Contains(report, "域名总数：1") {
 		t.Fatalf("report missing domain count: %s", report)
 	}

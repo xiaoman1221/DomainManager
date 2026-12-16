@@ -105,16 +105,23 @@ func OauthGoBindStart(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "第三方登录未配置，无法绑定账号"})
 		return
 	}
-
-	token := issueOauthBindToken(userID)
-	if token == "" {
+	if !oauthTypeAllowed(req.Type) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "该登录渠道未启用"})
+		return
+	}
+	redirectURI := activeOauthRedirectURI()
+	if !redirectURIHasHost(redirectURI) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请先在系统设置中填写完整的回调地址"})
+		return
+	}
+	state := issueOauthState("bind", userID)
+	if state == "" {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start binding"})
 		return
 	}
+	setOauthStateCookie(c, state)
 
-	redirectURI := oauthCallbackBase(c, activeOauthRedirectURI()) + "/api/auth/oauth/bind/callback/" + token
-
-	loginURL, err := services.ActiveOauthLoginURL(req.Type, redirectURI)
+	loginURL, err := services.ActiveOauthLoginURL(req.Type, redirectURI, state)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
@@ -143,6 +150,13 @@ func OauthGoBindCallback(c *gin.Context) {
 		redirect("error")
 		return
 	}
+	finishOauthBind(c, userID, loginType, code)
+}
+
+func finishOauthBind(c *gin.Context, userID uint, loginType, code string) {
+	redirect := func(status string) {
+		c.Redirect(http.StatusFound, "/profile?oauth_bind="+status)
+	}
 	if loginType == "" || code == "" {
 		redirect("error")
 		return
@@ -164,8 +178,13 @@ func OauthGoBindCallback(c *gin.Context) {
 	var existing models.UserOAuthBinding
 	if err := database.DB.Where("provider = ? AND openid = ?", info.Type, info.OpenID).First(&existing).Error; err == nil {
 		if existing.UserID != userID {
-			redirect("duplicate")
-			return
+			var owner models.User
+			if database.DB.First(&owner, existing.UserID).Error != nil {
+				database.DB.Delete(&existing)
+			} else {
+				redirect("duplicate")
+				return
+			}
 		}
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		redirect("error")

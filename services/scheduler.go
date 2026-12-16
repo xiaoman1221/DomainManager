@@ -4,12 +4,28 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"DomainManager/config"
 	"DomainManager/database"
 	"DomainManager/models"
 )
+
+const maxScheduledIntervalMinutes = 366 * 24 * 60
+
+var (
+	schedulerMu   sync.Mutex
+	maintenanceMu sync.RWMutex
+	maintenanceFn func()
+)
+
+// SetMaintenance registers the domain refresh and expiry job run on each tick.
+func SetMaintenance(fn func()) {
+	maintenanceMu.Lock()
+	maintenanceFn = fn
+	maintenanceMu.Unlock()
+}
 
 const schedulerTick = 1 * time.Minute
 
@@ -31,6 +47,19 @@ func StartScheduler() {
 
 // RunDueScheduledTasks executes every enabled task whose interval has elapsed.
 func RunDueScheduledTasks() {
+	if !schedulerMu.TryLock() {
+		log.Printf("[scheduler] previous tick still running")
+		return
+	}
+	defer schedulerMu.Unlock()
+
+	maintenanceMu.RLock()
+	fn := maintenanceFn
+	maintenanceMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+
 	var tasks []models.ScheduledTask
 	if err := database.DB.Where("enabled = ?", true).Find(&tasks).Error; err != nil {
 		log.Printf("[scheduler] failed to load tasks: %v", err)
@@ -43,6 +72,7 @@ func RunDueScheduledTasks() {
 		}
 		if err := RunScheduledTaskNow(t); err != nil {
 			log.Printf("[scheduler] task %d (%s) failed: %v", t.ID, t.Name, err)
+			continue
 		}
 	}
 }
@@ -53,11 +83,17 @@ func IsScheduledTaskDue(task models.ScheduledTask, now time.Time) bool {
 	if task.LastRunAt == nil {
 		return true
 	}
-	interval := time.Duration(task.IntervalMinutes) * time.Minute
-	if interval <= 0 {
-		interval = time.Duration(models.ScheduledTaskIntervalDefault) * time.Minute
+	return now.Sub(*task.LastRunAt) >= taskInterval(task.IntervalMinutes)
+}
+
+func taskInterval(minutes int) time.Duration {
+	if minutes <= 0 {
+		minutes = models.ScheduledTaskIntervalDefault
 	}
-	return now.Sub(*task.LastRunAt) >= interval
+	if minutes > maxScheduledIntervalMinutes {
+		minutes = maxScheduledIntervalMinutes
+	}
+	return time.Duration(minutes) * time.Minute
 }
 
 // RunScheduledTaskNow executes a task immediately and records the run time.
@@ -69,11 +105,14 @@ func RunScheduledTaskNow(task models.ScheduledTask) error {
 	default:
 		err = fmt.Errorf("unsupported scheduled task type %q", task.Type)
 	}
+	if err != nil {
+		return err
+	}
 	now := time.Now()
 	if dbErr := database.DB.Model(&task).Update("last_run_at", now).Error; dbErr != nil {
 		log.Printf("[scheduler] failed to update last_run_at for task %d: %v", task.ID, dbErr)
 	}
-	return err
+	return nil
 }
 
 // pushSystemInfoToUser builds the system-information report and sends it
@@ -88,8 +127,9 @@ func pushSystemInfoToUser(userID uint) error {
 	}
 
 	title := "系统信息定时推送"
-	content := BuildSystemInfoReport()
+	content := BuildSystemInfoReport(userID)
 	svc := NewNotificationService()
+	failed := 0
 	for _, ch := range channels {
 		cfg := ApplyGlobalSMTPDefaults(ch.Type, ch.Config)
 		sendErr := svc.SendByType(ch.Type, cfg, title, content)
@@ -100,6 +140,7 @@ func pushSystemInfoToUser(userID uint) error {
 			Status:    "success",
 		}
 		if sendErr != nil {
+			failed++
 			logEntry.Status = "failed"
 			logEntry.Error = sendErr.Error()
 		}
@@ -107,26 +148,27 @@ func pushSystemInfoToUser(userID uint) error {
 			log.Printf("[scheduler] failed to save notification log: %v", dbErr)
 		}
 	}
+	if failed == len(channels) {
+		return fmt.Errorf("all notification channels failed")
+	}
 	return nil
 }
 
 // BuildSystemInfoReport returns a plain-text snapshot of the system state.
-func BuildSystemInfoReport() string {
+func BuildSystemInfoReport(userID uint) string {
 	now := time.Now()
-	month := now.AddDate(0, 0, 30)
 
-	var domains, certs, registrars, users int64
-	database.DB.Model(&models.Domain{}).Count(&domains)
-	database.DB.Model(&models.Certificate{}).Count(&certs)
-	database.DB.Model(&models.Registrar{}).Count(&registrars)
-	database.DB.Model(&models.User{}).Count(&users)
+	var domains, certs, registrars int64
+	database.DB.Model(&models.Domain{}).Where("user_id = ?", userID).Count(&domains)
+	database.DB.Model(&models.Certificate{}).Where("user_id = ?", userID).Count(&certs)
+	database.DB.Model(&models.Registrar{}).Where("user_id = ?", userID).Count(&registrars)
 
 	var domainsExpiring, certsExpiring int64
 	database.DB.Model(&models.Domain{}).
-		Where("expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ?", now, month).
+		Where("user_id = ? AND "+DomainExpiring30SQL, userID).
 		Count(&domainsExpiring)
 	database.DB.Model(&models.Certificate{}).
-		Where("not_after IS NOT NULL AND not_after > ? AND not_after <= ?", now, month).
+		Where("user_id = ? AND "+CertExpiring30SQL, userID).
 		Count(&certsExpiring)
 
 	var b strings.Builder
@@ -135,7 +177,6 @@ func BuildSystemInfoReport() string {
 	b.WriteString(fmt.Sprintf("域名总数：%d（30天内到期 %d）\n", domains, domainsExpiring))
 	b.WriteString(fmt.Sprintf("证书总数：%d（30天内到期 %d）\n", certs, certsExpiring))
 	b.WriteString(fmt.Sprintf("注册商数量：%d\n", registrars))
-	b.WriteString(fmt.Sprintf("用户数量：%d\n", users))
 	b.WriteString(fmt.Sprintf("系统版本：%s\n", config.Version))
 	return b.String()
 }

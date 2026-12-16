@@ -7,7 +7,9 @@ export const fmtUpdated = (v) => (v ? dayjs(v).format('YYYY-MM-DD HH:mm') : '未
 // Whole days remaining; negative when past expiry. null when unknown.
 export function calcDays(dateStr) {
   if (!dateStr) return null
-  return Math.ceil(dayjs(dateStr).diff(dayjs(), 'day', true))
+  const expiry = dayjs(dateStr).startOf('day')
+  const today = dayjs().startOf('day')
+  return expiry.diff(today, 'day')
 }
 
 export function daysColor(days) {
@@ -41,14 +43,20 @@ export const DOMAIN_STATUS_MAP = {
 
 export function domainStatusInfo(d) {
   if (!d) return { color: 'default', text: '-' }
+  if (d.expiry_date) {
+    const days = calcDays(d.expiry_date)
+    if (days !== null && days < 0) return { color: 'error', text: '已过期' }
+  }
   const status = String(d.status || '').trim().toLowerCase()
   if (DOMAIN_STATUS_MAP[status]) return DOMAIN_STATUS_MAP[status]
 
   const whoisStatus = String(d.whois_status || '').trim().toLowerCase()
   if (whoisStatus) {
-    if (whoisStatus.includes('active') || whoisStatus.split(/[,;]/)[0].trim() === 'ok') return { color: 'success', text: '正常' }
-    if (whoisStatus.includes('expired') || whoisStatus.includes('redemption') || whoisStatus.includes('pendingdelete')) return { color: 'error', text: '已过期' }
-    if (whoisStatus.includes('hold')) return { color: 'warning', text: '暂停' }
+    const tokens = whoisStatus.split(/[^a-z0-9]+/).filter(Boolean)
+    if (tokens.includes('inactive')) return { color: 'warning', text: '未激活' }
+    if (tokens.includes('active') || tokens.includes('ok')) return { color: 'success', text: '正常' }
+    if (tokens.some((t) => t === 'expired' || t === 'redemption' || t === 'pendingdelete')) return { color: 'error', text: '已过期' }
+    if (tokens.some((t) => t.includes('hold'))) return { color: 'warning', text: '暂停' }
     const first = whoisStatus.split(/[,;]/)[0].trim()
     if (first) return { color: 'default', text: first }
   }

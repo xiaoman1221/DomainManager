@@ -22,7 +22,9 @@ type Domain struct {
 	CertCount      int    `json:"cert_count" gorm:"default:0"`
 	AutoUpdate     bool   `json:"auto_update" gorm:"default:false"`
 	UpdateICP      bool   `json:"update_icp" gorm:"default:false"`
-	ExpiryReminder bool   `json:"expiry_reminder" gorm:"default:true"`
+	ExpiryReminder   bool       `json:"expiry_reminder" gorm:"default:true"`
+	ExpiryRemindedAt *time.Time `json:"expiry_reminded_at"`
+	ICPUpdatedAt     *time.Time `json:"icp_updated_at"`
 
 	RegistrationDate  *time.Time `json:"registration_date"`
 	CreationDate      *time.Time `json:"creation_date"`
@@ -65,6 +67,7 @@ type DomainCreateRequest struct {
 	Note        string `json:"note"`
 	Group       string `json:"group"`
 	Tags        string `json:"tags"`
+	CertCount   int    `json:"cert_count"`
 }
 
 // DomainUpdateRequest uses pointer fields so clients can distinguish

@@ -3,7 +3,6 @@ package handlers
 import (
 	"log"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -25,11 +24,13 @@ func QueryWhois(c *gin.Context) {
 		return
 	}
 
+	userID := c.MustGet("user_id").(uint)
+	var saved models.Domain
 	var info *services.WhoisInfo
 	var err error
-
-	if services.IsPPUADomain(domain) {
-		// *.pp.ua free domains: use the UANIC whois server that backs dig.ua.
+	if database.DB.Where("user_id = ? AND name = ?", userID, domain).First(&saved).Error == nil {
+		info, err = queryDomainWhois(&saved)
+	} else if services.IsPPUADomain(domain) {
 		info, err = services.QueryUaWhois(domain)
 		if err != nil {
 			log.Printf("UANIC WHOIS failed for %s, falling back to default WHOIS: %v", domain, err)
@@ -240,15 +241,6 @@ func refreshICPForDomain(domain *models.Domain) error {
 	return nil
 }
 
-// tldOf returns the last label of a domain name ("" when there is none).
-func tldOf(domain string) string {
-	parts := strings.Split(domain, ".")
-	if len(parts) >= 2 {
-		return parts[len(parts)-1]
-	}
-	return ""
-}
-
 // resolveRenewalPrice queries the registrar API first and falls back to the
 // built-in reference price table. It returns the price (0 when unavailable),
 // its source ("registrar"/"fallback") and a user-facing error message.
@@ -264,7 +256,7 @@ func resolveRenewalPrice(domainName string, registrar *models.Registrar) (float6
 			log.Printf("registrar price query failed for %s: %v", domainName, err)
 		}
 	}
-	if price := services.LowestFallbackRenewPrice(tldOf(domainName)); price > 0 {
+	if price := services.LowestFallbackRenewPrice(services.DomainTLD(domainName)); price > 0 {
 		return price, "fallback", ""
 	}
 	return 0, "", "no price data available"

@@ -12,7 +12,7 @@ import { fmtDateTime } from '../utils/format'
 import { useIsMobile } from '../utils/useIsMobile'
 
 export default function Users() {
-  const { user: me } = useAuth()
+  const { user: me, applyAuth } = useAuth()
   const isMobile = useIsMobile()
 
   const [users, setUsers] = useState([])
@@ -86,7 +86,8 @@ export default function Users() {
     const values = await resetForm.validateFields()
     setResetting(true)
     try {
-      await api.adminUpdatePassword(editUser.id, { password: values.password })
+      const res = await api.adminUpdatePassword(editUser.id, { password: values.password })
+      if (res?.token && me) applyAuth({ token: res.token, user: me })
       notify('success', '密码已重置')
       setResetOpen(false)
     } catch {

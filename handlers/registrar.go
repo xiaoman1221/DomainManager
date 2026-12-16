@@ -2,11 +2,14 @@ package handlers
 
 import (
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 
 	"DomainManager/database"
 	"DomainManager/models"
@@ -54,13 +57,19 @@ func CreateRegistrar(c *gin.Context) {
 		APIKey:      req.APIKey,
 		APISecret:   req.APISecret,
 		APIExtra:    req.APIExtra,
+		ClientIP:    req.ClientIP,
 		Enabled:     req.Enabled,
 		SyncEnabled: req.SyncEnabled,
 		UseProxy:    req.UseProxy,
 	}
 
-	if err := database.DB.Create(&registrar).Error; err != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "registrar name already exists"})
+	// Select the bool columns so a false Enabled is stored instead of the column default.
+	if err := database.DB.Select("UserID", "Name", "Type", "APIEndpoint", "APIKey", "APISecret", "APIExtra", "ClientIP", "Enabled", "SyncEnabled", "UseProxy").Create(&registrar).Error; err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			c.JSON(http.StatusConflict, gin.H{"error": "registrar name already exists"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create registrar"})
 		return
 	}
 
@@ -100,6 +109,9 @@ func UpdateRegistrar(c *gin.Context) {
 	}
 	if req.APIExtra != nil {
 		updates["api_extra"] = *req.APIExtra
+	}
+	if req.ClientIP != nil {
+		updates["client_ip"] = *req.ClientIP
 	}
 	if req.Enabled != nil {
 		updates["enabled"] = *req.Enabled
@@ -155,17 +167,25 @@ func importOrRefreshDomain(userID uint, registrar models.Registrar, candidate mo
 	}
 
 	var existing models.Domain
-	if err := database.DB.Where("name = ? AND user_id = ?", candidate.Name, userID).First(&existing).Error; err == nil {
-		// Domain exists: skip import, refresh WHOIS/ICP
+	err := database.DB.Where("name = ? AND user_id = ?", candidate.Name, userID).First(&existing).Error
+	if err == nil {
 		log.Printf("domain %s already exists, refreshing WHOIS/ICP", candidate.Name)
-		refreshWhoisForDomain(&existing)
+		whoisErr := refreshWhoisForDomain(&existing)
 		refreshICPForDomain(&existing)
-		now := time.Now()
-		existing.WhoisUpdatedAt = &now
+		existing.Registrar = registrar.Name
+		if whoisErr == nil {
+			now := time.Now()
+			existing.WhoisUpdatedAt = &now
+		}
 		if err := database.DB.Save(&existing).Error; err != nil {
 			log.Printf("failed to save refreshed domain %s: %v", candidate.Name, err)
+			return importSkipped
 		}
 		return importRefreshed
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		log.Printf("failed to look up domain %s: %v", candidate.Name, err)
+		return importSkipped
 	}
 
 	candidate.ID = 0

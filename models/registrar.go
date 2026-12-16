@@ -15,6 +15,7 @@ type Registrar struct {
 	APIKey      string         `json:"api_key" gorm:"size:256"`
 	APISecret   string         `json:"api_secret" gorm:"size:256"`
 	APIExtra    string         `json:"api_extra" gorm:"size:512"` // JSON extra params
+	ClientIP    string         `json:"client_ip" gorm:"size:64"`  // Namecheap whitelisted public IPv4
 	Enabled     bool           `json:"enabled" gorm:"default:true"`
 	SyncEnabled bool           `json:"sync_enabled" gorm:"default:false"`
 	UseProxy    bool           `json:"use_proxy" gorm:"default:false"` // route API calls through the system proxy (PROXY_URL)
@@ -31,6 +32,7 @@ type RegistrarCreateRequest struct {
 	APIKey      string `json:"api_key"`
 	APISecret   string `json:"api_secret"`
 	APIExtra    string `json:"api_extra"`
+	ClientIP    string `json:"client_ip"`
 	Enabled     bool   `json:"enabled"`
 	SyncEnabled bool   `json:"sync_enabled"`
 	UseProxy    bool   `json:"use_proxy"`
@@ -45,6 +47,7 @@ type RegistrarUpdateRequest struct {
 	APIKey      *string `json:"api_key"`
 	APISecret   *string `json:"api_secret"`
 	APIExtra    *string `json:"api_extra"`
+	ClientIP    *string `json:"client_ip"`
 	Enabled     *bool   `json:"enabled"`
 	SyncEnabled *bool   `json:"sync_enabled"`
 	UseProxy    *bool   `json:"use_proxy"`

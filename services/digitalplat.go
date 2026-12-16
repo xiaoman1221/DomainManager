@@ -131,7 +131,10 @@ func fetchDigitalPlatDomains(registrar models.Registrar) ([]models.Domain, error
 			domains = append(domains, *d)
 		}
 
-		if totalPages <= page || len(items) == 0 {
+		if len(items) == 0 || len(items) < digitalPlatPageSize {
+			break
+		}
+		if totalPages > 0 && page >= totalPages {
 			break
 		}
 	}
@@ -204,7 +207,7 @@ func digitalPlatFetchPage(apiURL, token string, useProxy bool) ([]interface{}, i
 		return nil, 0, fmt.Errorf("failed to parse digitalplat data: %w", err)
 	}
 
-	totalPages := getMetaInt(payload.Meta, "last_page", "total_pages", "pages")
+	totalPages := getMetaInt(payload.Meta, "last_page", "lastpage", "total_pages", "totalpages", "pages")
 	return items, totalPages, nil
 }
 
@@ -307,7 +310,7 @@ func QueryDigitalPlatWhois(domain string) (*WhoisInfo, error) {
 	digitalPlatBrowserHeaders(req)
 	req.Header.Set("Accept", "application/rdap+json, application/json, text/plain, */*")
 
-	client := digitalPlatClient(false)
+	client := digitalPlatClient(true)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("DigitalPlat RDAP request failed: %w", err)
@@ -379,7 +382,7 @@ func QueryDigitalPlatWhois(domain string) (*WhoisInfo, error) {
 	info.RegistrantName = rdapEntityVCard(rdap.Entities, "registrant", "fn")
 	info.RegistrantEmail = rdapEntityVCard(rdap.Entities, "registrant", "email")
 
-	if info.DomainName == "" && info.ExpiryDate == nil && info.RawText == "" {
+	if info.DomainName == "" && info.ExpiryDate == nil && info.Nameservers == "" {
 		return nil, fmt.Errorf("DigitalPlat RDAP returned no usable data for %s", domain)
 	}
 

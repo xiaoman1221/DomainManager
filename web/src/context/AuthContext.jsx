@@ -6,10 +6,12 @@ const AuthContext = createContext(null)
 export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => localStorage.getItem('token') || '')
   const [user, setUser] = useState(null)
+  const [ready, setReady] = useState(() => !localStorage.getItem('token'))
 
   const logout = useCallback(() => {
     setToken('')
     setUser(null)
+    setReady(true)
     localStorage.removeItem('token')
   }, [])
 
@@ -26,12 +28,20 @@ export function AuthProvider({ children }) {
   const register = async (form) => applyAuth(await authApi.register(form))
 
   const fetchProfile = useCallback(async () => {
-    if (!token) return
+    if (!token) {
+      setReady(true)
+      return
+    }
+    const requested = token
     try {
       const res = await authApi.getProfile()
+      if (localStorage.getItem('token') !== requested) return
       setUser(res)
-    } catch {
-      logout()
+    } catch (err) {
+      if (localStorage.getItem('token') !== requested) return
+      if (err?.response?.status === 401) logout()
+    } finally {
+      if (localStorage.getItem('token') === requested) setReady(true)
     }
   }, [token, logout])
 
@@ -40,7 +50,7 @@ export function AuthProvider({ children }) {
   }, [token, fetchProfile])
 
   return (
-    <AuthContext.Provider value={{ token, user, login, register, applyAuth, logout, fetchProfile }}>
+    <AuthContext.Provider value={{ token, user, ready, login, register, applyAuth, logout, fetchProfile }}>
       {children}
     </AuthContext.Provider>
   )

@@ -15,7 +15,7 @@ const REGISTRAR_FIELDS = {
   tencent: { key: 'SecretId', secret: 'SecretKey' },
   tencent_intl: { key: 'SecretId', secret: 'SecretKey' },
   huawei: { key: 'Access Key ID', secret: 'Secret Access Key' },
-  cloudflare: { key: '账号邮箱 (Email)', secret: '全局 API 密钥 (Global API Key)' },
+  cloudflare: { key: '账号邮箱 (Email)', secret: '全局 API 密钥 (Global API Key)', extra: '账号 ID（可选，留空则自动列出账号）' },
   godaddy: { key: 'API Key', secret: 'API Secret' },
   namecheap: { key: 'ApiUser（账户名）', secret: 'API Key', extra: 'UserName（需管理的账户，通常与 ApiUser 相同）' },
   namesilo: { key: 'API Key' },
@@ -101,6 +101,7 @@ export default function Registrars() {
         api_key: row.api_key || '',
         api_secret: row.api_secret || '',
         api_extra: row.api_extra || '',
+        client_ip: row.client_ip || '',
         enabled: row.enabled,
         sync_enabled: row.sync_enabled,
         use_proxy: row.use_proxy || false,
@@ -291,6 +292,11 @@ export default function Registrars() {
                 {fields.extra && (
                   <Form.Item name="api_extra" label={fields.extra}>
                     <Input placeholder={fields.extra} autoComplete="off" />
+                  </Form.Item>
+                )}
+                {selectedType === 'namecheap' && (
+                  <Form.Item name="client_ip" label="ClientIp（白名单公网 IPv4）" rules={[{ required: true, message: '请填写 Namecheap 白名单 IP' }]}>
+                    <Input placeholder="例如 1.2.3.4" autoComplete="off" />
                   </Form.Item>
                 )}
               </>

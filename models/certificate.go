@@ -48,6 +48,7 @@ type CertificateCreateRequest struct {
 type CertificateUpdateRequest struct {
 	Domain          string  `json:"domain"`
 	Issuer          string  `json:"issuer"`
+	NotBefore       string  `json:"not_before"`
 	NotAfter        string  `json:"not_after"`
 	SubjectAltNames *string `json:"subject_alt_names"`
 	KeyAlgorithm    string  `json:"key_algorithm"`

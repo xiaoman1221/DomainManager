@@ -33,7 +33,7 @@ func TestRainbowLoginURL(t *testing.T) {
 	defer srv.Close()
 	rainbowTestConfig(srv)
 
-	u, err := RainbowLoginURL("qq", "https://example.com/callback")
+	u, err := RainbowLoginURL("qq", "https://example.com/callback", "")
 	if err != nil {
 		t.Fatalf("RainbowLoginURL() error = %v", err)
 	}
@@ -50,7 +50,7 @@ func TestRainbowLoginURLFailure(t *testing.T) {
 	defer srv.Close()
 	rainbowTestConfig(srv)
 
-	if _, err := RainbowLoginURL("qq", "https://example.com/callback"); err == nil {
+	if _, err := RainbowLoginURL("qq", "https://example.com/callback", ""); err == nil {
 		t.Fatal("expected login URL request to fail")
 	}
 }

@@ -121,8 +121,21 @@ export default function Notifications() {
     setDialogOpen(true)
   }
 
+  const channelError = (type) => {
+    if (type === 'bark' && !String(bark.key || '').trim()) return '请填写 Bark Key'
+    if (type === 'telegram' && (!String(telegram.bot_token || '').trim() || !String(telegram.chat_id || '').trim())) return '请填写 Telegram Bot Token 和 Chat ID'
+    if (type === 'webhook' && !String(webhook.url || '').trim()) return '请填写 Webhook URL'
+    if (type === 'email' && !String(email.to || '').trim()) return '请填写收件人'
+    return ''
+  }
+
   const handleSave = async () => {
     const values = await form.validateFields()
+    const invalid = channelError(values.type)
+    if (invalid) {
+      notify('warning', invalid)
+      return
+    }
     setSubmitLoading(true)
     try {
       const payload = { ...values, config: buildConfig(values.type) }
@@ -184,7 +197,10 @@ export default function Notifications() {
     setSendingExpiry(true)
     try {
       const res = await api.sendExpiryNotifications()
-      notify('success', `到期提醒已发送，成功 ${res.sent || 0} 个渠道`)
+      if (res.message === 'no enabled channels') notify('warning', '没有已启用的通知渠道')
+      else if (res.message === 'no expiring domains') notify('warning', '没有 7 天内到期且开启提醒的域名')
+      else if (!res.sent) notify('warning', '没有渠道发送成功')
+      else notify('success', `到期提醒已发送，成功 ${res.sent} 个渠道`)
       await fetchLogs()
     } catch {
       /* interceptor */
@@ -347,7 +363,7 @@ export default function Notifications() {
               label: `定时推送`,
               children: (
                 <div>
-                  <Alert type="info" showIcon style={{ marginBottom: 16 }} message="定时推送系统信息将使用您已启用的通知渠道发送（域名/证书数量、30天内到期、注册商、用户、系统版本）；没有启用渠道时不会发送。" />
+                  <Alert type="info" showIcon style={{ marginBottom: 16 }} message="定时推送系统信息将使用您已启用的通知渠道发送（您的域名/证书数量、30天内到期、注册商、系统版本）；没有启用渠道时不会发送。" />
                   <Table rowKey="id" columns={scheduleColumns} dataSource={schedules} loading={schedLoading} size="middle" pagination={false} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无定时推送任务，点击右上角「新建定时推送」创建" /> }} />
                 </div>
               ),
@@ -395,7 +411,7 @@ export default function Notifications() {
               <Form.Item label="收件人" required><Input value={email.to} onChange={(e) => setEmail({ ...email, to: e.target.value })} placeholder="多个邮箱用逗号分隔" /></Form.Item>
               <Form.Item label="SSL(465)" valuePropName="checked">
                 <Switch checked={email.use_tls} onChange={(v) => setEmail({ ...email, use_tls: v })} />
-                <span className="faint" style={{ marginLeft: 8, fontSize: 12 }}>端口 465 使用隐式 TLS；其他端口自动协商 STARTTLS</span>
+                <span className="faint" style={{ marginLeft: 8, fontSize: 12 }}>端口 465 使用隐式 TLS；其他端口仅在开启 TLS 时协商 STARTTLS</span>
               </Form.Item>
             </>
           )}
@@ -421,7 +437,7 @@ export default function Notifications() {
           <Form.Item name="enabled" label="启用" valuePropName="checked">
             <Switch />
           </Form.Item>
-          <Alert type="info" showIcon message="推送内容包含域名/证书总数与30天内到期数量、注册商、用户数量和系统版本，通过您已启用的通知渠道发送。" />
+          <Alert type="info" showIcon message="推送内容包含您的域名/证书总数与30天内到期数量、注册商和系统版本，通过您已启用的通知渠道发送。" />
         </Form>
       </Modal>
 

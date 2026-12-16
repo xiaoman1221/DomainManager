@@ -83,20 +83,134 @@ func cleanupOauthTickets() {
 	}
 }
 
+type oauthPending struct {
+	purpose string
+	userID  uint
+	expires time.Time
+}
+
+var oauthStateStore = struct {
+	sync.Mutex
+	m map[string]oauthPending
+}{m: make(map[string]oauthPending)}
+
+func init() {
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			cleanupOauthTickets()
+			cleanupOauthStates()
+			cleanupOauthBindings()
+		}
+	}()
+}
+
+func issueOauthState(purpose string, userID uint) string {
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return ""
+	}
+	state := hex.EncodeToString(buf)
+	oauthStateStore.Lock()
+	oauthStateStore.m[state] = oauthPending{purpose: purpose, userID: userID, expires: time.Now().Add(10 * time.Minute)}
+	oauthStateStore.Unlock()
+	return state
+}
+
+func consumeOauthState(cookie, query string) (oauthPending, bool) {
+	key := cookie
+	if query != "" {
+		if cookie != "" && cookie != query {
+			return oauthPending{}, false
+		}
+		if cookie == "" {
+			return oauthPending{}, false
+		}
+		key = query
+	}
+	if key == "" {
+		return oauthPending{}, false
+	}
+	oauthStateStore.Lock()
+	defer oauthStateStore.Unlock()
+	p, ok := oauthStateStore.m[key]
+	if !ok || time.Now().After(p.expires) {
+		delete(oauthStateStore.m, key)
+		return oauthPending{}, false
+	}
+	delete(oauthStateStore.m, key)
+	return p, true
+}
+
+func cleanupOauthStates() {
+	oauthStateStore.Lock()
+	defer oauthStateStore.Unlock()
+	now := time.Now()
+	for k, p := range oauthStateStore.m {
+		if now.After(p.expires) {
+			delete(oauthStateStore.m, k)
+		}
+	}
+}
+
+func redirectURIHasHost(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+func oauthTypeAllowed(loginType string) bool {
+	raw := strings.TrimSpace(config.GetSetting(activeOauthTypesSettingKey()))
+	if raw == "" {
+		return true
+	}
+	var selected []string
+	if err := json.Unmarshal([]byte(raw), &selected); err != nil || len(selected) == 0 {
+		return true
+	}
+	for _, s := range selected {
+		if strings.TrimSpace(s) == loginType {
+			return true
+		}
+	}
+	return false
+}
+
+func setOauthStateCookie(c *gin.Context, state string) {
+	secure := c.Request.TLS != nil
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie("dm_oauth_state", state, 600, "/", "", secure, true)
+}
+
 // ---------- handlers ----------
 
 // OauthGoProviders returns the third-party login channels enabled both on the
 // active login service (OauthGo or 彩虹聚合登录) and selected in system settings.
 // GET /api/auth/oauth/providers (public)
 func OauthGoProviders(c *gin.Context) {
-	cleanupOauthTickets()
-
-	if !services.ActiveOauthEnabled() {
+	kind := strings.TrimSpace(c.Query("provider"))
+	if kind != services.OauthProviderKindRainbow && kind != services.OauthProviderKindOauthGo {
+		kind = services.ActiveOauthKind()
+	}
+	enabled := services.OauthGoEnabled()
+	settingKey := config.SettingOauthGoEnabledTypes
+	var (
+		providers []services.OauthGoProvider
+		err       error
+	)
+	if kind == services.OauthProviderKindRainbow {
+		enabled = services.RainbowEnabled()
+		settingKey = config.SettingRainbowEnabledTypes
+		if enabled {
+			providers, err = services.RainbowProviders()
+		}
+	} else if enabled {
+		providers, err = services.OauthGoProviders()
+	}
+	if !enabled {
 		c.JSON(http.StatusOK, gin.H{"enabled": false, "providers": []services.OauthGoProvider{}})
 		return
 	}
-
-	providers, err := services.ActiveOauthProviders()
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{
 			"enabled":   true,
@@ -105,7 +219,7 @@ func OauthGoProviders(c *gin.Context) {
 		})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"enabled": true, "providers": filterOauthProviders(providers, activeOauthTypesSettingKey())})
+	c.JSON(http.StatusOK, gin.H{"enabled": true, "providers": filterOauthProviders(providers, settingKey)})
 }
 
 // activeOauthTypesSettingKey returns the enabled-types setting key of the
@@ -168,14 +282,7 @@ func oauthCallbackBase(c *gin.Context, configured string) string {
 	if c.Request.TLS != nil {
 		scheme = "https"
 	}
-	if fwd := c.GetHeader("X-Forwarded-Proto"); fwd != "" {
-		scheme = strings.TrimSpace(strings.Split(fwd, ",")[0])
-	}
-	host := c.Request.Host
-	if fwdHost := c.GetHeader("X-Forwarded-Host"); fwdHost != "" {
-		host = strings.TrimSpace(strings.Split(fwdHost, ",")[0])
-	}
-	return scheme + "://" + host
+	return scheme + "://" + c.Request.Host
 }
 
 // OauthGoLogin starts a third-party login and returns the authorization URL.
@@ -192,13 +299,24 @@ func OauthGoLogin(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "第三方登录未配置，请在系统设置中配置 OauthGo 或彩虹登录"})
 		return
 	}
-
-	redirectURI := activeOauthRedirectURI()
-	if redirectURI == "" {
-		redirectURI = oauthCallbackBase(c, "") + "/api/auth/oauth/callback"
+	if !oauthTypeAllowed(req.Type) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "该登录渠道未启用"})
+		return
 	}
 
-	loginURL, err := services.ActiveOauthLoginURL(req.Type, redirectURI)
+	redirectURI := activeOauthRedirectURI()
+	if !redirectURIHasHost(redirectURI) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请先在系统设置中填写完整的回调地址"})
+		return
+	}
+	state := issueOauthState("login", 0)
+	if state == "" {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start login"})
+		return
+	}
+	setOauthStateCookie(c, state)
+
+	loginURL, err := services.ActiveOauthLoginURL(req.Type, redirectURI, state)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
@@ -224,6 +342,18 @@ func OauthGoCallback(c *gin.Context) {
 		fail("1")
 		return
 	}
+	pending, ok := consumeOauthState(func() string {
+		v, _ := c.Cookie("dm_oauth_state")
+		return v
+	}(), c.Query("state"))
+	if !ok {
+		fail("state")
+		return
+	}
+	if pending.purpose == "bind" {
+		finishOauthBind(c, pending.userID, loginType, code)
+		return
+	}
 
 	info, err := services.ActiveOauthUserInfo(loginType, code)
 	if err != nil {
@@ -241,7 +371,7 @@ func OauthGoCallback(c *gin.Context) {
 		return
 	}
 
-	token, err := utils.GenerateToken(user.ID, user.Username)
+	token, err := utils.GenerateToken(user.ID, user.Username, user.TokenVersion)
 	if err != nil {
 		fail("1")
 		return
@@ -340,7 +470,7 @@ func findOrCreateOauthUser(info *services.OauthGoProfile) (*models.User, error) 
 	user = models.User{
 		Username:      buildOauthUsername(info.Type, info.OpenID),
 		Email:         buildOauthEmail(info.Type, info.OpenID),
-		Nickname:      firstNonEmpty(info.Nickname, buildOauthUsername(info.Type, info.OpenID)),
+		Nickname:      services.FirstNonEmpty(info.Nickname, buildOauthUsername(info.Type, info.OpenID)),
 		RoleGroup:     "user",
 		OauthProvider: info.Type,
 		OauthOpenID:   info.OpenID,
@@ -476,11 +606,3 @@ func randomSuffix(n int) string {
 	return hex.EncodeToString(buf)[:n]
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}

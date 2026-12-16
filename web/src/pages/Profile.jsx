@@ -12,7 +12,7 @@ import PageHead from '../components/PageHead'
 import { fmtDateTime } from '../utils/format'
 
 export default function Profile() {
-  const { user, logout, fetchProfile } = useAuth()
+  const { user, logout, fetchProfile, applyAuth } = useAuth()
   const navigate = useNavigate()
   const isAdmin = user?.role_group === 'admin'
 
@@ -114,7 +114,8 @@ export default function Profile() {
     const values = await pwdForm.validateFields()
     setSavingPwd(true)
     try {
-      await api.changePassword({ old_password: values.old_password, new_password: values.new_password })
+      const res = await api.changePassword({ old_password: values.old_password, new_password: values.new_password })
+      if (res?.token && user) applyAuth({ token: res.token, user })
       notify('success', '密码已修改')
       pwdForm.resetFields()
     } catch {

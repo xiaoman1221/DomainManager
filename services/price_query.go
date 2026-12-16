@@ -35,6 +35,13 @@ func QueryRenewalPrice(domain string, registrar models.Registrar) (*RenewalPrice
 	}
 }
 
+func priceHTTPClient(registrar models.Registrar) *http.Client {
+	if registrar.UseProxy {
+		return NewRegistrarClient(registrar, 15*time.Second)
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
 func queryAliyunRenewalPrice(domain string, registrar models.Registrar) (*RenewalPriceResult, error) {
 	apiKey := registrar.APIKey
 	apiSecret := registrar.APISecret
@@ -68,7 +75,7 @@ func queryAliyunRenewalPrice(domain string, registrar models.Registrar) (*Renewa
 	}
 
 	apiURL := baseURL + "/?" + query.Encode()
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := priceHTTPClient(registrar)
 	resp, err := client.Get(apiURL)
 	if err != nil {
 		return &RenewalPriceResult{Domain: domain, Error: err.Error()}, nil
@@ -191,7 +198,7 @@ func queryTencentRenewalPrice(domain string, registrar models.Registrar) (*Renew
 	req.Header.Set("X-TC-Timestamp", fmt.Sprintf("%d", timestamp))
 	req.Header.Set("Authorization", authorization)
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := priceHTTPClient(registrar)
 	resp, err := client.Do(req)
 	if err != nil {
 		return &RenewalPriceResult{Domain: domain, Error: err.Error()}, nil
@@ -235,12 +242,7 @@ func queryTencentRenewalPrice(domain string, registrar models.Registrar) (*Renew
 		return &RenewalPriceResult{Domain: domain, Error: "failed to parse response"}, nil
 	}
 
-	// Find matching TLD from the domain name
-	dotIdx := strings.LastIndex(domain, ".")
-	domainTLD := ""
-	if dotIdx != -1 {
-		domainTLD = strings.TrimPrefix(domain[dotIdx:], ".")
-	}
+	domainTLD := DomainTLD(domain)
 
 	for _, p := range result.Response.PriceList {
 		if p.Operation == "renew" && p.Year == 1 {

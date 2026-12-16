@@ -40,11 +40,11 @@ func ActiveOauthProviders() ([]OauthGoProvider, error) {
 }
 
 // ActiveOauthLoginURL requests a third-party authorization URL.
-func ActiveOauthLoginURL(loginType, redirectURI string) (string, error) {
+func ActiveOauthLoginURL(loginType, redirectURI, state string) (string, error) {
 	if ActiveOauthKind() == OauthProviderKindRainbow {
-		return RainbowLoginURL(loginType, redirectURI)
+		return RainbowLoginURL(loginType, redirectURI, state)
 	}
-	return OauthGoLoginURL(loginType, redirectURI)
+	return OauthGoLoginURL(loginType, redirectURI, state)
 }
 
 // ActiveOauthUserInfo exchanges a one-time code for the user profile.

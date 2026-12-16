@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -25,14 +24,11 @@ func ListCertificates(c *gin.Context) {
 	if status := c.Query("status"); status != "" {
 		switch status {
 		case "active":
-			query = query.Where("status = ?", "active")
+			query = query.Where("status = ? AND "+certNotExpiredSQL, "active")
 		case "expired":
-			now := time.Now()
-			query = query.Where("(status = ? OR (not_after IS NOT NULL AND not_after < ?))", "expired", now)
+			query = query.Where("(status = ? OR "+certPastSQL+")", "expired")
 		case "expiring_30":
-			now := time.Now()
-			limit := now.AddDate(0, 0, 30)
-			query = query.Where("not_after IS NOT NULL AND not_after > ? AND not_after <= ?", now, limit)
+			query = query.Where(certExpiring30SQL)
 		}
 	}
 
@@ -82,21 +78,21 @@ func CreateCertificate(c *gin.Context) {
 	}
 
 	if req.NotBefore != "" {
-		t, err := time.Parse("2006-01-02", req.NotBefore)
-		if err != nil {
+		t, err := services.ParseLocalDate(req.NotBefore)
+		if err != nil || t == nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid not_before format, use YYYY-MM-DD"})
 			return
 		}
-		cert.NotBefore = &t
+		cert.NotBefore = t
 	}
 	if req.NotAfter != "" {
-		t, err := time.Parse("2006-01-02", req.NotAfter)
-		if err != nil {
+		t, err := services.ParseLocalDate(req.NotAfter)
+		if err != nil || t == nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid not_after format, use YYYY-MM-DD"})
 			return
 		}
-		cert.NotAfter = &t
-		if t.Before(time.Now()) {
+		cert.NotAfter = t
+		if services.CalendarBeforeToday(*t) {
 			cert.IsExpired = true
 			cert.Status = "expired"
 		}
@@ -153,16 +149,26 @@ func UpdateCertificate(c *gin.Context) {
 	if req.Status != "" {
 		cert.Status = req.Status
 	}
+	if req.NotBefore != "" {
+		t, err := services.ParseLocalDate(req.NotBefore)
+		if err != nil || t == nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid not_before format, use YYYY-MM-DD"})
+			return
+		}
+		cert.NotBefore = t
+	}
 	if req.NotAfter != "" {
-		t, err := time.Parse("2006-01-02", req.NotAfter)
-		if err != nil {
+		t, err := services.ParseLocalDate(req.NotAfter)
+		if err != nil || t == nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid not_after format, use YYYY-MM-DD"})
 			return
 		}
-		cert.NotAfter = &t
-		cert.IsExpired = t.Before(time.Now())
+		cert.NotAfter = t
+		cert.IsExpired = services.CalendarBeforeToday(*t)
 		if cert.IsExpired {
 			cert.Status = "expired"
+		} else if cert.Status == "expired" || cert.Status == "" {
+			cert.Status = "active"
 		}
 	}
 
@@ -233,16 +239,26 @@ func SaveCertimateConfig(c *gin.Context) {
 	}
 
 	config := models.CertimateConfig{URL: req.URL, Username: req.Username, Password: req.Password}
-	jsonData, _ := json.Marshal(config)
+	jsonData, err := json.Marshal(config)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode config"})
+		return
+	}
 
 	var setting models.SystemSetting
 	result := database.DB.Where("`key` = ?", "certimate_config").First(&setting)
 	if result.Error == nil {
 		setting.Value = string(jsonData)
-		database.DB.Save(&setting)
+		if err := database.DB.Save(&setting).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save config"})
+			return
+		}
 	} else {
 		setting = models.SystemSetting{Key: "certimate_config", Value: string(jsonData)}
-		database.DB.Create(&setting)
+		if err := database.DB.Create(&setting).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save config"})
+			return
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "saved"})
@@ -254,12 +270,10 @@ func GetCertificateStats(c *gin.Context) {
 	var total, active, expired, expiringSoon int64
 
 	database.DB.Model(&models.Certificate{}).Where("user_id = ?", userID).Count(&total)
-	database.DB.Model(&models.Certificate{}).Where("user_id = ? AND status = ?", userID, "active").Count(&active)
-	database.DB.Model(&models.Certificate{}).Where("user_id = ? AND status = ?", userID, "expired").Count(&expired)
+	database.DB.Model(&models.Certificate{}).Where("user_id = ? AND status = ? AND "+certNotExpiredSQL, userID, "active").Count(&active)
+	database.DB.Model(&models.Certificate{}).Where("user_id = ? AND (status = ? OR "+certPastSQL+")", userID, "expired").Count(&expired)
 
-	now := time.Now()
-	limit := now.AddDate(0, 0, 30)
-	database.DB.Model(&models.Certificate{}).Where("user_id = ? AND not_after IS NOT NULL AND not_after > ? AND not_after <= ?", userID, now, limit).Count(&expiringSoon)
+	database.DB.Model(&models.Certificate{}).Where("user_id = ? AND "+certExpiring30SQL, userID).Count(&expiringSoon)
 
 	c.JSON(http.StatusOK, gin.H{
 		"total":         total,

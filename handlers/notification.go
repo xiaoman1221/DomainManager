@@ -1,8 +1,8 @@
 package handlers
 
 import (
+	"log"
 	"net/http"
-	"time"
 
 	"DomainManager/database"
 	"DomainManager/models"
@@ -94,12 +94,15 @@ func DeleteNotificationChannel(c *gin.Context) {
 	userID := c.MustGet("user_id").(uint)
 	id := c.Param("id")
 
-	if err := database.DB.Where("id = ? AND user_id = ?", id, userID).Delete(&models.NotificationChannel{}).Error; err != nil {
+	result := database.DB.Where("id = ? AND user_id = ?", id, userID).Delete(&models.NotificationChannel{})
+	if result.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete channel"})
 		return
 	}
-
-	// Also delete logs
+	if result.RowsAffected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
+		return
+	}
 	database.DB.Where("channel_id = ?", id).Delete(&models.NotificationLog{})
 
 	c.JSON(http.StatusOK, gin.H{"message": "deleted"})
@@ -121,8 +124,23 @@ func TestNotificationChannel(c *gin.Context) {
 		return
 	}
 
+	cfg := channel.Config
+	if channel.Type == "email" {
+		var user models.User
+		if err := database.DB.First(&user, userID).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load user"})
+			return
+		}
+		restricted, err := services.RestrictGlobalSMTPTest(cfg, user.Email)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		cfg = restricted
+	}
+
 	svc := services.NewNotificationService()
-	err := svc.SendByType(channel.Type, services.ApplyGlobalSMTPDefaults(channel.Type, channel.Config), req.Title, req.Content)
+	err := svc.SendByType(channel.Type, services.ApplyGlobalSMTPDefaults(channel.Type, cfg), req.Title, req.Content)
 
 	logEntry := models.NotificationLog{
 		ChannelID: channel.ID,
@@ -137,7 +155,8 @@ func TestNotificationChannel(c *gin.Context) {
 	database.DB.Create(&logEntry)
 
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "test failed: " + err.Error()})
+		log.Printf("notification test failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "test failed"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "test sent successfully"})
@@ -203,11 +222,8 @@ func SendDomainExpiryNotifications(c *gin.Context) {
 	}
 
 	// Get domains expiring in 7 days
-	now := time.Now()
-	limit := now.AddDate(0, 0, 7)
 	var domains []models.Domain
-	database.DB.Where("user_id = ? AND expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ? AND expiry_reminder = ?",
-		userID, now, limit, true).Find(&domains)
+	database.DB.Where("user_id = ? AND expiry_reminder = ? AND "+domainExpiring7SQL, userID, true).Find(&domains)
 
 	if len(domains) == 0 {
 		c.JSON(http.StatusOK, gin.H{"message": "no expiring domains"})

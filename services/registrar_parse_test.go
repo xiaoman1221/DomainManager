@@ -89,3 +89,20 @@ func TestParseNamecheapPageError(t *testing.T) {
 		t.Error("expected error for ERROR status")
 	}
 }
+
+func TestParseNameSiloPage(t *testing.T) {
+	body := []byte(`<namesilo><reply><code>300</code><detail>success</detail><domains><domain created="2020-01-02" expires="2027-03-04">a.com</domain></domains><pager><total>1</total></pager></reply></namesilo>`)
+	domains, total, code, detail, err := parseNameSiloPage(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != "300" || detail != "success" {
+		t.Fatalf("code=%q detail=%q", code, detail)
+	}
+	if total != 1 || len(domains) != 1 || domains[0].Name != "a.com" {
+		t.Fatalf("total=%d domains=%+v", total, domains)
+	}
+	if domains[0].ExpiryDate == nil || domains[0].ExpiryDate.Format("2006-01-02") != "2027-03-04" {
+		t.Fatalf("expiry = %v", domains[0].ExpiryDate)
+	}
+}

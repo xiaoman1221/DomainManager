@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"log"
@@ -305,59 +306,126 @@ func parseTencentPage(body []byte) ([]models.Domain, int, error) {
 	return domains, result.Response.TotalCount, nil
 }
 
-// fetchCloudflareDomains pages through the zones API (per_page max 100) using
-// Email + Global API Key authentication (X-Auth-Email / X-Auth-Key headers).
-// The account email lives in APIKey and the global key in APISecret.
+// fetchCloudflareDomains lists Registrar registrations, not DNS zones.
+// APIKey is the account email and APISecret is the Global API Key.
+// APIExtra may hold a single account id; otherwise every account is listed.
 func fetchCloudflareDomains(registrar models.Registrar) ([]models.Domain, error) {
-	email := registrar.APIKey
-	apiKey := registrar.APISecret
+	email := strings.TrimSpace(registrar.APIKey)
+	apiKey := strings.TrimSpace(registrar.APISecret)
 	if email == "" || apiKey == "" {
 		return nil, fmt.Errorf("cloudflare email/global API key not configured")
 	}
 
-	client := NewRegistrarClient(registrar, 15*time.Second)
-	var all []models.Domain
-	page := 1
-	for {
-		apiURL := fmt.Sprintf("https://api.cloudflare.com/client/v4/zones?status=active&per_page=100&page=%d", page)
-		req, err := http.NewRequest("GET", apiURL, nil)
+	client := NewRegistrarClient(registrar, 20*time.Second)
+	accounts := []string{strings.TrimSpace(registrar.APIExtra)}
+	if accounts[0] == "" {
+		ids, err := cloudflareAccountIDs(client, email, apiKey)
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("X-Auth-Email", email)
-		req.Header.Set("X-Auth-Key", apiKey)
-		req.Header.Set("Content-Type", "application/json")
+		accounts = ids
+	}
 
-		resp, err := client.Do(req)
+	var all []models.Domain
+	for _, accountID := range accounts {
+		page, err := cloudflareRegistrations(client, email, apiKey, accountID)
 		if err != nil {
-			return nil, fmt.Errorf("cloudflare API request failed: %w", err)
+			return nil, err
 		}
-		body, readErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if readErr != nil {
-			return nil, readErr
-		}
-		log.Printf("[cloudflare] page %d: HTTP %d, body length=%d", page, resp.StatusCode, len(body))
-		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("cloudflare API returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 200))
-		}
+		all = append(all, page...)
+	}
+	log.Printf("[cloudflare] parsed %d registrar domains", len(all))
+	return all, nil
+}
 
+func cloudflareDo(client *http.Client, email, apiKey, apiURL string) ([]byte, error) {
+	req, err := http.NewRequest("GET", apiURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Auth-Email", email)
+	req.Header.Set("X-Auth-Key", apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("cloudflare API request failed: %w", err)
+	}
+	body, readErr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("cloudflare API returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 200))
+	}
+	return body, nil
+}
+
+func cloudflareAccountIDs(client *http.Client, email, apiKey string) ([]string, error) {
+	body, err := cloudflareDo(client, email, apiKey, "https://api.cloudflare.com/client/v4/accounts?per_page=50")
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Success bool `json:"success"`
+		Errors  []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+		Result []struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse cloudflare accounts: %w", err)
+	}
+	if !result.Success {
+		msg := "unknown error"
+		if len(result.Errors) > 0 {
+			msg = result.Errors[0].Message
+		}
+		return nil, fmt.Errorf("cloudflare API error: %s", msg)
+	}
+	var ids []string
+	for _, a := range result.Result {
+		if a.ID != "" {
+			ids = append(ids, a.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("cloudflare account id not found")
+	}
+	return ids, nil
+}
+
+func cloudflareRegistrations(client *http.Client, email, apiKey, accountID string) ([]models.Domain, error) {
+	var all []models.Domain
+	cursor := ""
+	for page := 0; page < 200; page++ {
+		apiURL := fmt.Sprintf("https://api.cloudflare.com/client/v4/accounts/%s/registrar/registrations?per_page=50", url.PathEscape(accountID))
+		if cursor != "" {
+			apiURL += "&cursor=" + url.QueryEscape(cursor)
+		}
+		body, err := cloudflareDo(client, email, apiKey, apiURL)
+		if err != nil {
+			return nil, err
+		}
 		var result struct {
 			Success bool `json:"success"`
 			Errors  []struct {
-				Code    int    `json:"code"`
 				Message string `json:"message"`
 			} `json:"errors"`
 			Result []struct {
-				Name string `json:"name"`
+				DomainName string `json:"domain_name"`
+				ExpiresAt  string `json:"expires_at"`
+				CreatedAt  string `json:"created_at"`
+				AutoRenew  bool   `json:"auto_renew"`
 			} `json:"result"`
 			ResultInfo struct {
-				Page       int `json:"page"`
-				TotalPages int `json:"total_pages"`
+				Cursor string `json:"cursor"`
 			} `json:"result_info"`
 		}
 		if err := json.Unmarshal(body, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse cloudflare response: %w", err)
+			return nil, fmt.Errorf("failed to parse cloudflare registrations: %w", err)
 		}
 		if !result.Success {
 			msg := "unknown error"
@@ -366,22 +434,28 @@ func fetchCloudflareDomains(registrar models.Registrar) ([]models.Domain, error)
 			}
 			return nil, fmt.Errorf("cloudflare API error: %s", msg)
 		}
-
-		for _, z := range result.Result {
-			all = append(all, models.Domain{Name: z.Name, Status: "active"})
+		for _, d := range result.Result {
+			if d.DomainName == "" {
+				continue
+			}
+			dm := models.Domain{Name: d.DomainName, Status: "active", AutoRenew: d.AutoRenew}
+			if t := parseISODate(d.ExpiresAt); t != nil {
+				dm.ExpiryDate = t
+			}
+			if t := parseISODate(d.CreatedAt); t != nil {
+				dm.RegistrationDate = t
+			}
+			all = append(all, dm)
 		}
-		if len(result.Result) == 0 || page >= result.ResultInfo.TotalPages {
+		if result.ResultInfo.Cursor == "" || len(result.Result) == 0 {
 			break
 		}
-		page++
+		cursor = result.ResultInfo.Cursor
 	}
-
-	log.Printf("[cloudflare] parsed %d zones", len(all))
 	return all, nil
 }
 
-// fetchGoDaddyDomains pages through the v1 domains API using the
-// X-Pagination-Total header (only the first 50 were fetched before).
+// fetchGoDaddyDomains pages GET /v1/domains with limit and marker.
 func fetchGoDaddyDomains(registrar models.Registrar) ([]models.Domain, error) {
 	key := registrar.APIKey
 	secret := registrar.APISecret
@@ -392,9 +466,13 @@ func fetchGoDaddyDomains(registrar models.Registrar) ([]models.Domain, error) {
 	client := NewRegistrarClient(registrar, 15*time.Second)
 	const limit = 100
 	var all []models.Domain
-	offset := 0
-	for {
-		apiURL := fmt.Sprintf("https://api.godaddy.com/v1/domains?status=ACTIVE&limit=%d&offset=%d", limit, offset)
+	marker := ""
+	seen := map[string]struct{}{}
+	for page := 0; page < 200; page++ {
+		apiURL := fmt.Sprintf("https://api.godaddy.com/v1/domains?statuses=ACTIVE&limit=%d&includes=nameServers", limit)
+		if marker != "" {
+			apiURL += "&marker=" + url.QueryEscape(marker)
+		}
 		req, err := http.NewRequest("GET", apiURL, nil)
 		if err != nil {
 			return nil, err
@@ -407,42 +485,57 @@ func fetchGoDaddyDomains(registrar models.Registrar) ([]models.Domain, error) {
 			return nil, fmt.Errorf("godaddy API request failed: %w", err)
 		}
 		body, readErr := io.ReadAll(resp.Body)
-		totalHeader := resp.Header.Get("X-Pagination-Total")
 		resp.Body.Close()
 		if readErr != nil {
 			return nil, readErr
 		}
-		log.Printf("[godaddy] offset=%d HTTP %d, body length=%d", offset, resp.StatusCode, len(body))
+		log.Printf("[godaddy] marker=%q HTTP %d, body length=%d", marker, resp.StatusCode, len(body))
 		if resp.StatusCode != 200 {
 			return nil, fmt.Errorf("godaddy API returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 200))
 		}
 
 		var domains []struct {
-			Name        string   `json:"name"`
+			Domain      string   `json:"domain"`
 			Status      string   `json:"status"`
-			Expiry      string   `json:"expiration"`
+			Expires     string   `json:"expires"`
 			NameServers []string `json:"nameServers"`
+			RenewAuto   bool     `json:"renewAuto"`
 		}
 		if err := json.Unmarshal(body, &domains); err != nil {
 			return nil, fmt.Errorf("failed to parse godaddy response: %w", err)
 		}
+		if len(domains) == 0 {
+			break
+		}
 
+		added := 0
+		last := ""
 		for _, d := range domains {
-			dm := models.Domain{Name: d.Name, Status: "active"}
-			if t := parseISODate(d.Expiry); t != nil {
+			last = d.Domain
+			if d.Domain == "" {
+				continue
+			}
+			if _, ok := seen[d.Domain]; ok {
+				continue
+			}
+			seen[d.Domain] = struct{}{}
+			dm := models.Domain{Name: d.Domain, Status: "active", AutoRenew: d.RenewAuto}
+			if st := strings.ToLower(d.Status); st != "" {
+				dm.Status = st
+			}
+			if t := parseISODate(d.Expires); t != nil {
 				dm.ExpiryDate = t
 			}
 			if len(d.NameServers) > 0 {
 				dm.Nameservers = strings.Join(d.NameServers, ",")
 			}
 			all = append(all, dm)
+			added++
 		}
-
-		total, _ := strconv.Atoi(totalHeader)
-		offset += len(domains)
-		if len(domains) == 0 || (total > 0 && offset >= total) {
+		if added == 0 || len(domains) < limit || last == "" || last == marker {
 			break
 		}
+		marker = last
 	}
 
 	log.Printf("[godaddy] parsed %d domains", len(all))
@@ -470,7 +563,11 @@ func fetchNamecheapDomains(registrar models.Registrar) ([]models.Domain, error) 
 		params.Set("ApiKey", apiKey)
 		params.Set("UserName", username)
 		params.Set("Command", "namecheap.domains.getList")
-		params.Set("ClientIp", "127.0.0.1")
+		clientIP := strings.TrimSpace(registrar.ClientIP)
+		if clientIP == "" {
+			return nil, fmt.Errorf("namecheap ClientIp is required: set the whitelisted public IPv4 on the registrar")
+		}
+		params.Set("ClientIp", clientIP)
 		params.Set("Page", strconv.Itoa(page))
 		params.Set("PageSize", strconv.Itoa(pageSize))
 
@@ -527,12 +624,21 @@ func parseNamecheapPage(body []byte) ([]models.Domain, int, error) {
 	}
 
 	total := 0
-	if tagStart := strings.Index(bodyStr, "<DomainGetListResult"); tagStart != -1 {
-		if tagEnd := strings.Index(bodyStr[tagStart:], ">"); tagEnd != -1 {
-			openTag := bodyStr[tagStart : tagStart+tagEnd]
-			if v := extractXMLAttr(openTag, "TotalDomains"); v != "" {
-				if n, err := strconv.Atoi(v); err == nil {
-					total = n
+	if paging := extractXMLBlock(bodyStr, "Paging"); paging != "" {
+		if v := extractXMLValue(paging, "TotalItems"); v != "" {
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				total = n
+			}
+		}
+	}
+	if total == 0 {
+		if tagStart := strings.Index(bodyStr, "<DomainGetListResult"); tagStart != -1 {
+			if tagEnd := strings.Index(bodyStr[tagStart:], ">"); tagEnd != -1 {
+				openTag := bodyStr[tagStart : tagStart+tagEnd]
+				if v := extractXMLAttr(openTag, "TotalDomains"); v != "" {
+					if n, err := strconv.Atoi(v); err == nil {
+						total = n
+					}
 				}
 			}
 		}
@@ -557,10 +663,13 @@ func parseNamecheapPage(body []byte) ([]models.Domain, int, error) {
 		if name == "" || !strings.Contains(name, ".") {
 			continue
 		}
-		domains = append(domains, models.Domain{
-			Name:   name,
-			Status: "active",
-		})
+		dm := models.Domain{Name: name, Status: "active", AutoRenew: strings.EqualFold(extractXMLAttr(tag, "AutoRenew"), "true")}
+		if exp := extractXMLAttr(tag, "Expires"); exp != "" {
+			if t, err := time.Parse("01/02/2006", exp); err == nil {
+				dm.ExpiryDate = &t
+			}
+		}
+		domains = append(domains, dm)
 	}
 
 	return domains, total, nil
@@ -576,66 +685,84 @@ func fetchPorkbunDomains(registrar models.Registrar) ([]models.Domain, error) {
 		return nil, fmt.Errorf("porkbun API key/secret not configured")
 	}
 
-	jsonData, err := json.Marshal(map[string]string{"apikey": apiKey, "secretapikey": secretKey})
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal porkbun request: %w", err)
-	}
-
-	req, err := http.NewRequest("POST", "https://api.porkbun.com/api/json/v3/domain/listAll", bytes.NewBuffer(jsonData))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	client := NewRegistrarClient(registrar, 15*time.Second)
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("porkbun API request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("porkbun failed to read response: %w", err)
-	}
-	log.Printf("[porkbun] HTTP %d, body length=%d", resp.StatusCode, len(body))
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("porkbun API returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 300))
-	}
-
-	var result struct {
-		Status  string `json:"status"`
-		Message string `json:"message"`
-		Domains []struct {
-			Domain     string `json:"domain"`
-			Status     string `json:"status"`
-			CreateDate string `json:"createDate"`
-			ExpireDate string `json:"expireDate"`
-		} `json:"domains"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse porkbun response: %w", err)
-	}
-	if result.Status != "SUCCESS" {
-		return nil, fmt.Errorf("porkbun API error: %s", result.Message)
-	}
-
+	client := NewRegistrarClient(registrar, 20*time.Second)
 	var domains []models.Domain
-	for _, d := range result.Domains {
-		dm := models.Domain{Name: d.Domain, Status: "active"}
-		if st := strings.ToLower(d.Status); st != "" && st != "active" {
-			dm.Status = st
+	for start := 0; start < 100000; start += 1000 {
+		jsonData, err := json.Marshal(map[string]interface{}{
+			"apikey":       apiKey,
+			"secretapikey": secretKey,
+			"start":        start,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal porkbun request: %w", err)
 		}
-		if t := parseISODate(d.ExpireDate); t != nil {
-			dm.ExpiryDate = t
+		req, err := http.NewRequest("POST", "https://api.porkbun.com/api/json/v3/domain/listAll", bytes.NewBuffer(jsonData))
+		if err != nil {
+			return nil, err
 		}
-		if t := parseISODate(d.CreateDate); t != nil {
-			dm.RegistrationDate = t
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("porkbun API request failed: %w", err)
 		}
-		domains = append(domains, dm)
+		body, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("porkbun failed to read response: %w", readErr)
+		}
+		log.Printf("[porkbun] start=%d HTTP %d, body length=%d", start, resp.StatusCode, len(body))
+		if resp.StatusCode != 200 {
+			return nil, fmt.Errorf("porkbun API returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 300))
+		}
+
+		var result struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+			Domains []struct {
+				Domain     string  `json:"domain"`
+				Status     string  `json:"status"`
+				CreateDate string  `json:"createDate"`
+				ExpireDate string  `json:"expireDate"`
+				AutoRenew  flexYes `json:"autoRenew"`
+			} `json:"domains"`
+		}
+		if err := json.Unmarshal(body, &result); err != nil {
+			return nil, fmt.Errorf("failed to parse porkbun response: %w", err)
+		}
+		if result.Status != "SUCCESS" {
+			return nil, fmt.Errorf("porkbun API error: %s", result.Message)
+		}
+		if len(result.Domains) == 0 {
+			break
+		}
+		for _, d := range result.Domains {
+			dm := models.Domain{Name: d.Domain, Status: "active", AutoRenew: bool(d.AutoRenew)}
+			if st := strings.ToLower(d.Status); st != "" && st != "active" {
+				dm.Status = st
+			}
+			if t := parseISODate(d.ExpireDate); t != nil {
+				dm.ExpiryDate = t
+			}
+			if t := parseISODate(d.CreateDate); t != nil {
+				dm.RegistrationDate = t
+			}
+			domains = append(domains, dm)
+		}
+		if len(result.Domains) < 1000 {
+			break
+		}
 	}
 	log.Printf("[porkbun] parsed %d domains", len(domains))
 	return domains, nil
+}
+
+type flexYes bool
+
+func (b *flexYes) UnmarshalJSON(data []byte) error {
+	s := strings.ToLower(strings.Trim(string(data), `"`))
+	*b = s == "1" || s == "true" || s == "yes"
+	return nil
 }
 
 // fetchHuaweiDomains lists Huawei Cloud domains via
@@ -751,10 +878,8 @@ func parseHuaweiPage(body []byte) ([]models.Domain, int, error) {
 	return domains, result.TotalCount, nil
 }
 
-// fetchRoute53Domains lists AWS Route53 domains via
-// GET https://route53domains.us-east-1.amazonaws.com/2014-05-21/domains
-// (SigV4 signing, paged with marker/maxitems). APIKey = Access Key ID,
-// APISecret = Secret Access Key.
+// fetchRoute53Domains calls Route 53 Domains ListDomains (JSON 1.1 protocol).
+// APIKey = Access Key ID, APISecret = Secret Access Key.
 func fetchRoute53Domains(registrar models.Registrar) ([]models.Domain, error) {
 	accessKey := registrar.APIKey
 	secretKey := registrar.APISecret
@@ -765,36 +890,34 @@ func fetchRoute53Domains(registrar models.Registrar) ([]models.Domain, error) {
 	region := "us-east-1"
 	service := "route53domains"
 	host := "route53domains." + region + ".amazonaws.com"
-	path := "/2014-05-21/domains"
+	const target = "Route53Domains_v20140515.ListDomains"
 
 	client := NewRegistrarClient(registrar, 15*time.Second)
 	var all []models.Domain
 	marker := ""
-	for {
-		// Query params are part of the SigV4 canonical request, so they must be
-		// signed together with the rest of the request.
-		query := url.Values{}
-		query.Set("maxitems", "100")
+	for page := 0; page < 200; page++ {
+		payloadObj := map[string]interface{}{"MaxItems": 100}
 		if marker != "" {
-			query.Set("marker", marker)
+			payloadObj["Marker"] = marker
 		}
-		canonicalQuery := query.Encode()
+		payload, err := json.Marshal(payloadObj)
+		if err != nil {
+			return nil, err
+		}
 
 		now := time.Now().UTC()
 		amzDate := now.Format("20060102T150405Z")
 		dateStamp := now.Format("20060102")
-
-		payloadHash := sha256Hex("")
-		canonicalHeaders := "host:" + host + "\n" +
-			"x-amz-content-sha256:" + payloadHash + "\n" +
-			"x-amz-date:" + amzDate + "\n"
-		signedHeaders := "host;x-amz-content-sha256;x-amz-date"
-		canonicalRequest := "GET\n" + path + "\n" + canonicalQuery + "\n" +
-			canonicalHeaders + "\n" + signedHeaders + "\n" + payloadHash
+		payloadHash := sha256Hex(string(payload))
+		canonicalHeaders := "content-type:application/x-amz-json-1.1\n" +
+			"host:" + host + "\n" +
+			"x-amz-date:" + amzDate + "\n" +
+			"x-amz-target:" + target + "\n"
+		signedHeaders := "content-type;host;x-amz-date;x-amz-target"
+		canonicalRequest := "POST\n/\n\n" + canonicalHeaders + "\n" + signedHeaders + "\n" + payloadHash
 
 		credentialScope := dateStamp + "/" + region + "/" + service + "/aws4_request"
 		stringToSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + credentialScope + "\n" + sha256Hex(canonicalRequest)
-
 		kDate := hmacSHA256(dateStamp, "AWS4"+secretKey)
 		kRegion := hmacSHA256(region, kDate)
 		kService := hmacSHA256(service, kRegion)
@@ -803,14 +926,14 @@ func fetchRoute53Domains(registrar models.Registrar) ([]models.Domain, error) {
 		authorization := fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
 			accessKey, credentialScope, signedHeaders, signature)
 
-		apiURL := "https://" + host + path + "?" + canonicalQuery
-		req, err := http.NewRequest("GET", apiURL, nil)
+		req, err := http.NewRequest("POST", "https://"+host+"/", bytes.NewReader(payload))
 		if err != nil {
 			return nil, err
 		}
+		req.Header.Set("Content-Type", "application/x-amz-json-1.1")
 		req.Header.Set("Host", host)
 		req.Header.Set("X-Amz-Date", amzDate)
-		req.Header.Set("X-Amz-Content-Sha256", payloadHash)
+		req.Header.Set("X-Amz-Target", target)
 		req.Header.Set("Authorization", authorization)
 
 		resp, err := client.Do(req)
@@ -833,31 +956,23 @@ func fetchRoute53Domains(registrar models.Registrar) ([]models.Domain, error) {
 				AutoRenew  bool    `json:"AutoRenew"`
 				Expiry     float64 `json:"Expiry"`
 			} `json:"Domains"`
-			NextMarker string `json:"NextMarker"`
+			NextPageMarker string `json:"NextPageMarker"`
 		}
 		if err := json.Unmarshal(body, &result); err != nil {
 			return nil, fmt.Errorf("failed to parse route53 response: %w", err)
 		}
-
 		for _, d := range result.Domains {
 			dm := models.Domain{Name: d.DomainName, Status: "active", AutoRenew: d.AutoRenew}
 			if d.Expiry > 0 {
-				t := time.Unix(int64(d.Expiry), 0)
+				t := time.Unix(int64(d.Expiry), 0).UTC()
 				dm.ExpiryDate = &t
 			}
 			all = append(all, dm)
 		}
-
-		// The pagination token may arrive in the body or as a header depending
-		// on the API revision; stop when neither is present.
-		next := result.NextMarker
-		if next == "" {
-			next = resp.Header.Get("NextMarker")
-		}
-		if next == "" || len(result.Domains) == 0 {
+		if result.NextPageMarker == "" || len(result.Domains) == 0 {
 			break
 		}
-		marker = next
+		marker = result.NextPageMarker
 	}
 
 	log.Printf("[route53] parsed %d domains", len(all))
@@ -1012,74 +1127,89 @@ func fetchNameSiloDomains(registrar models.Registrar) ([]models.Domain, error) {
 		return nil, fmt.Errorf("namesilo API key not configured")
 	}
 
-	apiURL := fmt.Sprintf("https://api.namesilo.com/api/listDomains?version=1&type=xml&key=%s", apiKey)
-	client := NewRegistrarClient(registrar, 15*time.Second)
-	resp, err := client.Get(apiURL)
-	if err != nil {
-		return nil, fmt.Errorf("namesilo API request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("namesilo failed to read response: %w", err)
-	}
-
-	log.Printf("[namesilo] HTTP %d, body length=%d", resp.StatusCode, len(body))
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("namesilo API returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 300))
-	}
-
-	bodyStr := string(body)
-
-	// NameSilo returns XML, parse it simply
-	if strings.Contains(bodyStr, "<code>300</code>") {
-		return nil, fmt.Errorf("namesilo API authentication failed")
-	}
-
+	client := NewRegistrarClient(registrar, 20*time.Second)
+	const pageSize = 100
 	var domains []models.Domain
-	// Simple XML parsing for NameSilo domain list
-	// Each domain block is between <domain> and </domain>
-	for {
-		startIdx := strings.Index(bodyStr, "<domain>")
-		if startIdx == -1 {
+	seen := map[string]struct{}{}
+	for page := 1; page <= 200; page++ {
+		apiURL := fmt.Sprintf("https://www.namesilo.com/api/listDomains?version=1&type=xml&key=%s&pageSize=%d&page=%d", url.QueryEscape(apiKey), pageSize, page)
+		resp, err := client.Get(apiURL)
+		if err != nil {
+			return nil, fmt.Errorf("namesilo API request failed: %w", err)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("namesilo failed to read response: %w", readErr)
+		}
+		log.Printf("[namesilo] page=%d HTTP %d, body length=%d", page, resp.StatusCode, len(body))
+		if resp.StatusCode != 200 {
+			return nil, fmt.Errorf("namesilo API returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 300))
+		}
+
+		pageDomains, total, code, detail, err := parseNameSiloPage(body)
+		if err != nil {
+			return nil, err
+		}
+		if code != "300" {
+			return nil, fmt.Errorf("namesilo API error %s: %s", code, detail)
+		}
+		added := 0
+		for _, d := range pageDomains {
+			if _, ok := seen[d.Name]; ok {
+				continue
+			}
+			seen[d.Name] = struct{}{}
+			domains = append(domains, d)
+			added++
+		}
+		if added == 0 || len(pageDomains) < pageSize || (total > 0 && len(domains) >= total) {
 			break
 		}
-		endIdx := strings.Index(bodyStr[startIdx:], "</domain>")
-		if endIdx == -1 {
-			break
-		}
-		block := bodyStr[startIdx : startIdx+endIdx+len("</domain>")]
-		bodyStr = bodyStr[startIdx+endIdx:]
-
-		name := extractXMLValue(block, "domain")
-		if name == "" {
-			continue
-		}
-
-		domain := models.Domain{Name: name, Status: "active"}
-
-		if expiry := extractXMLValue(block, "expires"); expiry != "" {
-			// NameSilo format: "2027-01-15 10:30:00"
-			if t, err := time.Parse("2006-01-02 15:04:05", expiry); err == nil {
-				domain.ExpiryDate = &t
-			}
-		}
-		if created := extractXMLValue(block, "created"); created != "" {
-			if t, err := time.Parse("2006-01-02 15:04:05", created); err == nil {
-				domain.CreationDate = &t
-			}
-		}
-		if ns := extractXMLValue(block, "nameservers"); ns != "" {
-			domain.Nameservers = strings.ReplaceAll(ns, ";", ",")
-		}
-
-		domains = append(domains, domain)
 	}
 
 	log.Printf("[namesilo] parsed %d domains", len(domains))
 	return domains, nil
+}
+
+func parseNameSiloPage(body []byte) ([]models.Domain, int, string, string, error) {
+	var doc struct {
+		XMLName xml.Name `xml:"namesilo"`
+		Reply   struct {
+			Code   string `xml:"code"`
+			Detail string `xml:"detail"`
+			Domains struct {
+				Domain []struct {
+					Name    string `xml:",chardata"`
+					Created string `xml:"created,attr"`
+					Expires string `xml:"expires,attr"`
+				} `xml:"domain"`
+			} `xml:"domains"`
+			Pager struct {
+				Total string `xml:"total"`
+			} `xml:"pager"`
+		} `xml:"reply"`
+	}
+	if err := xml.Unmarshal(body, &doc); err != nil {
+		return nil, 0, "", "", fmt.Errorf("failed to parse namesilo response: %w", err)
+	}
+	total, _ := strconv.Atoi(strings.TrimSpace(doc.Reply.Pager.Total))
+	var domains []models.Domain
+	for _, d := range doc.Reply.Domains.Domain {
+		name := strings.TrimSpace(d.Name)
+		if name == "" || !strings.Contains(name, ".") {
+			continue
+		}
+		dm := models.Domain{Name: name, Status: "active"}
+		if t, err := time.Parse("2006-01-02", strings.TrimSpace(d.Expires)); err == nil {
+			dm.ExpiryDate = &t
+		}
+		if t, err := time.Parse("2006-01-02", strings.TrimSpace(d.Created)); err == nil {
+			dm.CreationDate = &t
+		}
+		domains = append(domains, dm)
+	}
+	return domains, total, strings.TrimSpace(doc.Reply.Code), strings.TrimSpace(doc.Reply.Detail), nil
 }
 
 func extractXMLValue(xml, tag string) string {

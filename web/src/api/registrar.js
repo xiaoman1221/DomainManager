@@ -1,7 +1,6 @@
 import request from './request'
 
 export const getRegistrars = () => request.get('/registrars')
-export const getRegistrar = (id) => request.get(`/registrars/${id}`)
 export const createRegistrar = (data) => request.post('/registrars', data)
 export const updateRegistrar = (id, data) => request.put(`/registrars/${id}`, data)
 export const deleteRegistrar = (id) => request.delete(`/registrars/${id}`)

@@ -1,6 +1,9 @@
 package router
 
 import (
+	"log"
+
+	"DomainManager/config"
 	"DomainManager/handlers"
 	"DomainManager/middleware"
 
@@ -11,6 +14,16 @@ func Setup() *gin.Engine {
 	r := gin.Default()
 	r.RedirectTrailingSlash = false
 	r.RedirectFixedPath = false
+	// Trust forwarded client IPs only from explicitly configured proxies.
+	// nil disables X-Forwarded-For, so the rate limiter keys off the TCP peer.
+	var proxies []string
+	if config.AppConfig != nil {
+		proxies = config.AppConfig.TrustedProxies
+	}
+	if err := r.SetTrustedProxies(proxies); err != nil {
+		log.Printf("invalid TRUSTED_PROXIES: %v", err)
+		_ = r.SetTrustedProxies(nil)
+	}
 
 	r.Use(func(c *gin.Context) {
 		c.Header("Access-Control-Allow-Origin", "*")

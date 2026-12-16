@@ -1,11 +1,15 @@
 package models
 
 import (
+	"errors"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
+
+// ErrPasswordTooLong is returned when a password exceeds bcrypt's 72-byte limit.
+var ErrPasswordTooLong = errors.New("password must be at most 72 bytes")
 
 type User struct {
 	ID            uint           `json:"id" gorm:"primaryKey"`
@@ -18,6 +22,7 @@ type User struct {
 	OauthProvider string         `json:"oauth_provider" gorm:"size:32;index"`
 	OauthOpenID   string         `json:"oauth_openid" gorm:"column:oauth_openid;size:128;index"`
 	OauthAvatar   string         `json:"oauth_avatar" gorm:"size:512"`
+	TokenVersion  uint           `json:"-" gorm:"not null;default:0"`
 	CreatedAt     time.Time      `json:"created_at"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 	DeletedAt     gorm.DeletedAt `json:"-" gorm:"index"`
@@ -26,7 +31,7 @@ type User struct {
 type RegisterRequest struct {
 	Username string `json:"username" binding:"required,min=3,max=64"`
 	Email    string `json:"email" binding:"required,email"`
-	Password string `json:"password" binding:"required,min=6,max=128"`
+	Password string `json:"password" binding:"required,min=6,max=72"`
 }
 
 type LoginRequest struct {
@@ -40,6 +45,9 @@ type AuthResponse struct {
 }
 
 func (u *User) SetPassword(password string) error {
+	if len(password) > 72 {
+		return ErrPasswordTooLong
+	}
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err

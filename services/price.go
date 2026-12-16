@@ -2,7 +2,6 @@ package services
 
 import (
 	"fmt"
-	"strings"
 
 	"DomainManager/models"
 )
@@ -22,11 +21,10 @@ func DefaultTLDs() []string {
 // are estimates only; they are flagged with Reference=true so the UI can label
 // them as 参考价.
 func QueryRegistrarPrices(domain string) ([]models.PriceResult, error) {
-	parts := strings.Split(strings.TrimSpace(strings.ToLower(domain)), ".")
-	if len(parts) < 2 || parts[len(parts)-1] == "" {
+	tld := DomainTLD(domain)
+	if tld == "" {
 		return nil, fmt.Errorf("invalid domain")
 	}
-	tld := parts[len(parts)-1]
 	return GetFallbackPrices(tld), nil
 }
 
@@ -75,12 +73,17 @@ func GetFallbackPrices(tld string) []models.PriceResult {
 		"cloud":  85,
 	}
 
-	base, ok := basePrices[tld]
-	if !ok {
+	_, hasUSD := basePrices[tld]
+	_, hasCNY := cnyBasePrices[tld]
+	if !hasUSD && !hasCNY {
+		return nil
+	}
+	base := basePrices[tld]
+	if !hasUSD {
 		base = 12.99
 	}
-	cnyBase, ok := cnyBasePrices[tld]
-	if !ok {
+	cnyBase := cnyBasePrices[tld]
+	if !hasCNY {
 		cnyBase = 69
 	}
 	domain := "example." + tld

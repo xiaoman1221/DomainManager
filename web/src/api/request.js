@@ -18,8 +18,13 @@ request.interceptors.response.use(
     const status = error.response?.status
     const msg = error.response?.data?.error || '请求失败，请稍后重试'
     if (status === 401 && !window.location.pathname.startsWith('/login')) {
-      localStorage.removeItem('token')
-      window.location.href = '/login'
+      const headers = error.config?.headers
+      const sent = typeof headers?.get === 'function' ? headers.get('Authorization') : (headers?.Authorization || headers?.authorization)
+      const current = localStorage.getItem('token')
+      if (current && sent === `Bearer ${current}`) {
+        localStorage.removeItem('token')
+        window.location.href = '/login'
+      }
     } else {
       notify('error', msg)
     }

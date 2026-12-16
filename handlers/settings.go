@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -9,8 +10,10 @@ import (
 	"DomainManager/config"
 	"DomainManager/database"
 	"DomainManager/models"
+	"DomainManager/utils"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // isKnownSetting reports whether the key is a DB-managed runtime setting.
@@ -24,15 +27,27 @@ func isKnownSetting(key string) bool {
 }
 
 // upsertSetting creates or updates a single system setting row.
-func upsertSetting(key, value string) error {
+func upsertSetting(tx *gorm.DB, key, value string) error {
 	var setting models.SystemSetting
-	result := database.DB.Where("`key` = ?", key).First(&setting)
+	result := tx.Where("`key` = ?", key).First(&setting)
 	if result.Error == nil {
 		setting.Value = value
-		return database.DB.Save(&setting).Error
+		return tx.Save(&setting).Error
+	}
+	if result.Error != nil && !errors.Is(result.Error, gorm.ErrRecordNotFound) {
+		return result.Error
 	}
 	setting = models.SystemSetting{Key: key, Value: value}
-	return database.DB.Create(&setting).Error
+	return tx.Create(&setting).Error
+}
+
+func parsePathUint(c *gin.Context) (uint, bool) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+		return 0, false
+	}
+	return uint(id), true
 }
 
 func GetSystemSettings(c *gin.Context) {
@@ -71,11 +86,16 @@ func UpdateSystemSettings(c *gin.Context) {
 		}
 	}
 
-	for key, value := range req {
-		if err := upsertSetting(key, value); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save setting " + key})
-			return
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		for key, value := range req {
+			if err := upsertSetting(tx, key, value); err != nil {
+				return fmt.Errorf("%s: %w", key, err)
+			}
 		}
+		return nil
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save settings"})
+		return
 	}
 
 	database.LoadSettingsIntoConfig()
@@ -146,7 +166,7 @@ func ChangePassword(c *gin.Context) {
 
 	var req struct {
 		OldPassword string `json:"old_password" binding:"required"`
-		NewPassword string `json:"new_password" binding:"required,min=6"`
+		NewPassword string `json:"new_password" binding:"required,min=6,max=72"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -165,16 +185,26 @@ func ChangePassword(c *gin.Context) {
 	}
 
 	if err := user.SetPassword(req.NewPassword); err != nil {
+		if errors.Is(err, models.ErrPasswordTooLong) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to hash password"})
 		return
 	}
+	user.TokenVersion++
 
 	if err := database.DB.Save(&user).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update password"})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "password changed"})
+	token, err := utils.GenerateToken(user.ID, user.Username, user.TokenVersion)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "password changed", "token": token})
 }
 
 func ListAllUsers(c *gin.Context) {
@@ -201,10 +231,13 @@ func ensureNotLastAdmin(user *models.User) error {
 }
 
 func AdminUpdateUserPassword(c *gin.Context) {
-	id := c.Param("id")
+	id, ok := parsePathUint(c)
+	if !ok {
+		return
+	}
 
 	var req struct {
-		Password string `json:"password" binding:"required,min=6"`
+		Password string `json:"password" binding:"required,min=6,max=72"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -218,28 +251,47 @@ func AdminUpdateUserPassword(c *gin.Context) {
 	}
 
 	if err := user.SetPassword(req.Password); err != nil {
+		if errors.Is(err, models.ErrPasswordTooLong) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to hash password"})
 		return
 	}
+	user.TokenVersion++
 
 	if err := database.DB.Save(&user).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update password"})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "password updated"})
+	resp := gin.H{"message": "password updated"}
+	if caller, ok := c.Get("user_id"); ok {
+		if callerID, isUint := caller.(uint); isUint && callerID == user.ID {
+			token, err := utils.GenerateToken(user.ID, user.Username, user.TokenVersion)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
+				return
+			}
+			resp["token"] = token
+		}
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // UpdateUser edits another user's profile fields (admin only).
 // PUT /api/settings/users/:id {"nickname":"...","email":"...","role_group":"admin","user_group":"运维组"}
 func UpdateUser(c *gin.Context) {
-	id := c.Param("id")
+	id, ok := parsePathUint(c)
+	if !ok {
+		return
+	}
 
 	var req struct {
-		Nickname  string `json:"nickname"`
-		Email     string `json:"email"`
-		RoleGroup string `json:"role_group"`
-		UserGroup string `json:"user_group"`
+		Nickname  *string `json:"nickname"`
+		Email     string  `json:"email"`
+		RoleGroup string  `json:"role_group"`
+		UserGroup string  `json:"user_group"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -267,8 +319,8 @@ func UpdateUser(c *gin.Context) {
 		}
 		user.Email = req.Email
 	}
-	if req.Nickname != "" && req.Nickname != user.Nickname {
-		user.Nickname = req.Nickname
+	if req.Nickname != nil && *req.Nickname != user.Nickname {
+		user.Nickname = *req.Nickname
 	}
 	if req.RoleGroup != "" && req.RoleGroup != user.RoleGroup {
 		if req.RoleGroup != "admin" && req.RoleGroup != "user" {
@@ -297,10 +349,13 @@ func UpdateUser(c *gin.Context) {
 // DeleteUser soft-deletes a user (admin only).
 // DELETE /api/settings/users/:id
 func DeleteUser(c *gin.Context) {
-	id := c.Param("id")
+	id, ok := parsePathUint(c)
+	if !ok {
+		return
+	}
 	currentUserID := c.MustGet("user_id").(uint)
 
-	if strconv.FormatUint(uint64(currentUserID), 10) == id {
+	if currentUserID == id {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "不能删除当前登录的账号"})
 		return
 	}
@@ -318,7 +373,12 @@ func DeleteUser(c *gin.Context) {
 
 	// Unscoped delete so the username/email unique indexes are released and a
 	// new account can be registered with the same credentials afterwards.
-	if err := database.DB.Unscoped().Delete(&user).Error; err != nil {
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", user.ID).Delete(&models.UserOAuthBinding{}).Error; err != nil {
+			return err
+		}
+		return tx.Unscoped().Delete(&user).Error
+	}); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete user"})
 		return
 	}

@@ -20,12 +20,11 @@ func ComparePrices(c *gin.Context) {
 
 	domain := strings.ToLower(strings.TrimSpace(req.Domain))
 	domain = strings.TrimSuffix(domain, ".")
-	parts := strings.Split(domain, ".")
-	if len(parts) < 2 || parts[len(parts)-1] == "" {
+	tld := services.DomainTLD(domain)
+	if tld == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid domain format"})
 		return
 	}
-	tld := parts[len(parts)-1]
 
 	var dbPrices []models.DomainPrice
 	database.DB.Where("tld = ?", tld).Find(&dbPrices)

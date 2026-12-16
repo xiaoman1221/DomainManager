@@ -91,7 +91,31 @@ func QueryICP(domain string) (*ICPInfo, error) {
 		}, nil
 	}
 
-	d := apiResp.Params.List[0]
+	var d struct {
+		Domain           string
+		MainLicence      string
+		NatureName       string
+		UnitName         string
+		ServiceName      string
+		found            bool
+	}
+	query := strings.ToLower(domain)
+	for _, item := range apiResp.Params.List {
+		got := strings.ToLower(strings.TrimSpace(item.Domain))
+		if got == query || strings.HasSuffix(query, "."+got) {
+			d.Domain = item.Domain
+			d.MainLicence = item.MainLicence
+			d.NatureName = item.NatureName
+			d.UnitName = item.UnitName
+			d.ServiceName = item.ServiceName
+			d.found = true
+			break
+		}
+	}
+	if !d.found {
+		return &ICPInfo{Domain: domain, VerifyStatus: "未备案"}, nil
+	}
+
 	info := &ICPInfo{
 		Domain:       d.Domain,
 		ICPNumber:    d.MainLicence,
@@ -100,19 +124,5 @@ func QueryICP(domain string) (*ICPInfo, error) {
 		VerifyStatus: "已备案",
 		ServiceName:  d.ServiceName,
 	}
-
-	if d.UpdateRecordTime != "" {
-		formats := []string{
-			"2006-01-02 15:04:05",
-			"2006-01-02",
-		}
-		for _, f := range formats {
-			if t, err := time.Parse(f, d.UpdateRecordTime); err == nil {
-				info.FilingDate = &t
-				break
-			}
-		}
-	}
-
 	return info, nil
 }

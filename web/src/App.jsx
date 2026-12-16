@@ -33,9 +33,10 @@ function GuestOnly({ children }) {
 
 // AdminOnly gates pages reserved for the admin role group.
 function AdminOnly({ children }) {
-  const { token, user } = useAuth()
+  const { token, user, ready } = useAuth()
   if (!token) return <Navigate to="/login" replace />
-  if (user?.role_group !== 'admin') return <Navigate to="/" replace />
+  if (!ready || !user) return null
+  if (user.role_group !== 'admin') return <Navigate to="/" replace />
   return children
 }
 

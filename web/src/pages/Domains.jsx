@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Table, Input, Select, Button, Popover, Checkbox, Space, Tag, Switch,
   Modal, Form, DatePicker, InputNumber, Tabs, Descriptions, Upload,
@@ -19,8 +19,6 @@ import { useContainerWidth } from '../utils/useContainerWidth'
 import { fmtDate, fmtUpdated, calcDays, daysColor, daysLabel } from '../utils/format'
 import PageHead from '../components/PageHead'
 import StatusTag from '../components/StatusTag'
-
-const FALLBACK_SUFFIXES = ['dpdns.org', 'us.kg', 'qzz.io', 'xx.kg', 'qd.je']
 
 // Single source of truth for column widths (keep in sync with the builder below).
 const COL_WIDTHS = {
@@ -87,7 +85,7 @@ export default function Domains() {
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailTab, setDetailTab] = useState('basic')
   const [refreshingDetail, setRefreshingDetail] = useState(false)
-  const [suffixes, setSuffixes] = useState(FALLBACK_SUFFIXES)
+  const fetchSeq = useRef(0)
 
   // edit dialog
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -95,16 +93,9 @@ export default function Domains() {
   const [form] = Form.useForm()
   const [submitLoading, setSubmitLoading] = useState(false)
 
-  const isDigitalPlat = useCallback(
-    (name) => {
-      const n = String(name || '').trim().toLowerCase()
-      return suffixes.some((s) => n === s || n.endsWith('.' + s))
-    },
-    [suffixes]
-  )
-
   const fetchDomains = useCallback(
     async (overrides = {}) => {
+      const seq = ++fetchSeq.current
       setLoading(true)
       try {
         const q = {
@@ -118,10 +109,11 @@ export default function Domains() {
         if (kw) q.keyword = kw
         if (st) q.status = st
         const res = await api.getDomains(q)
+        if (seq !== fetchSeq.current) return
         setDomains(res.data || [])
         setTotal(res.total || 0)
       } finally {
-        setLoading(false)
+        if (seq === fetchSeq.current) setLoading(false)
       }
     },
     [page, sortBy, sortOrder, keyword, statusFilter]
@@ -141,10 +133,8 @@ export default function Domains() {
   }, [kwInput])
 
   useEffect(() => {
-    api.getDigitalPlatSuffixes().then((res) => {
-      if (Array.isArray(res.suffixes) && res.suffixes.length) setSuffixes(res.suffixes)
-    }).catch(() => {})
-  }, [])
+    setSelectedRowKeys([])
+  }, [keyword, statusFilter, page])
 
   // ---- actions ----
   const handleRefresh = async (row) => {
@@ -152,7 +142,9 @@ export default function Domains() {
       const res = await api.refreshDomainInfo(row.id)
       const d = res.domain || res
       setDomains((list) => list.map((x) => (x.id === row.id ? { ...x, ...d } : x)))
-      notify('success', `${row.name} 刷新完成`)
+      const errors = [res.whois_error, res.icp_error].filter(Boolean)
+      if (errors.length) notify('warning', `${row.name}：${errors.join('；')}`)
+      else notify('success', `${row.name} 刷新完成`)
     } catch {
       /* interceptor */
     }
@@ -264,7 +256,9 @@ export default function Domains() {
       const res = await api.refreshDomainInfo(detail.id)
       const d = res.domain || res
       setDetail((prev) => ({ ...prev, ...d }))
-      notify('success', 'WHOIS / ICP 已刷新')
+      const errors = [res.whois_error, res.icp_error].filter(Boolean)
+      if (errors.length) notify('warning', errors.join('；'))
+      else notify('success', 'WHOIS / ICP 已刷新')
     } catch {
       /* interceptor */
     } finally {
@@ -302,14 +296,15 @@ export default function Domains() {
     let fail = 0
     for (const id of selectedRowKeys) {
       try {
-        await api.refreshDomainInfo(id)
-        ok++
+        const res = await api.refreshDomainInfo(id)
+        if (res.whois_error || res.icp_error) fail++
+        else ok++
       } catch {
         fail++
       }
     }
     setBatchLoading(false)
-    notify('success', `批量刷新完成：成功 ${ok}，失败 ${fail}`)
+    notify(fail ? 'warning' : 'success', `批量刷新完成：成功 ${ok}，失败 ${fail}`)
     fetchDomains()
   }
 
@@ -355,16 +350,19 @@ export default function Domains() {
     }
   }
 
-  const onTableChange = (pagination, _filters, sorter) => {
-    setPage(pagination.current || 1)
-    if (sorter && sorter.field) {
+  const onTableChange = (pagination, _filters, sorter, extra) => {
+    if (extra?.action === 'sort') {
       setPage(1)
-      setSortBy(sorter.field)
-      setSortOrder(sorter.order === 'ascend' ? 'ASC' : 'DESC')
-    } else {
-      setSortBy('created_at')
-      setSortOrder('DESC')
+      if (sorter && sorter.field && sorter.order) {
+        setSortBy(sorter.field)
+        setSortOrder(sorter.order === 'ascend' ? 'ASC' : 'DESC')
+      } else {
+        setSortBy('created_at')
+        setSortOrder('DESC')
+      }
+      return
     }
+    setPage(pagination.current || 1)
   }
 
   const savePrefs = (next) => {
@@ -482,7 +480,7 @@ export default function Domains() {
         width: COL_WIDTHS.icp,
         render: (v, r) => {
           if (v) return <span style={{ color: '#16a34a' }}>{v}</span>
-          if (r.icp_status === 'failed') return <span style={{ color: '#dc2626' }}>无法备案</span>
+          if (r.icp_status === 'failed') return <span style={{ color: '#dc2626' }}>查询失败</span>
           if (r.icp_status === 'not_found') return <span style={{ color: '#dc2626' }}>未备案</span>
           return <span className="faint">-</span>
         },
@@ -570,7 +568,7 @@ export default function Domains() {
     })
     return cols
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, domains, suffixes, navigate, domainWidth, isMobile])
+  }, [visible, domains, navigate, domainWidth, isMobile])
 
   const columnSettings = (
     <div style={{ width: 190 }}>
