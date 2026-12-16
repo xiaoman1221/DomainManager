@@ -14,16 +14,29 @@ var multiLabelTLDs = []string{
 }
 
 // DomainTLD returns the public suffix used for pricing and registrar filters.
+// The longest known multi-label suffix wins, including free zones such as
+// dpdns.org and fr.eu.org, so those names are not priced as .org or .eu.
 func DomainTLD(domain string) string {
-	domain = strings.ToLower(strings.TrimSpace(domain))
-	domain = strings.TrimSuffix(domain, ".")
+	domain = normalizeDomain(domain)
 	if domain == "" || !strings.Contains(domain, ".") {
 		return ""
 	}
-	for _, suffix := range multiLabelTLDs {
+	best := ""
+	consider := func(suffix string) {
 		if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
-			return suffix
+			if len(suffix) > len(best) {
+				best = suffix
+			}
 		}
+	}
+	for _, suffix := range multiLabelTLDs {
+		consider(suffix)
+	}
+	if item, ok := matchFreeSuffix(domain); ok {
+		consider(item.name)
+	}
+	if best != "" {
+		return best
 	}
 	i := strings.LastIndex(domain, ".")
 	if i < 0 || i == len(domain)-1 {

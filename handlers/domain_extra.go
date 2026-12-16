@@ -245,6 +245,9 @@ func refreshICPForDomain(domain *models.Domain) error {
 // built-in reference price table. It returns the price (0 when unavailable),
 // its source ("registrar"/"fallback") and a user-facing error message.
 func resolveRenewalPrice(domainName string, registrar *models.Registrar) (float64, string, string) {
+	if services.IsFreePublicSuffixDomain(domainName) {
+		return 0, "free", ""
+	}
 	if registrar != nil {
 		result, err := services.QueryRenewalPrice(domainName, *registrar)
 		if err == nil && result.Error == "" && result.Price > 0 {
@@ -285,6 +288,18 @@ func QueryRenewalPrice(c *gin.Context) {
 	}
 
 	price, source, errMsg := resolveRenewalPrice(domain.Name, lookupRegistrar(domain.Registrar, userID))
+	if source == "free" {
+		domain.RenewalPrice = 0
+		domain.PriceSource = "free"
+		database.DB.Save(&domain)
+		c.JSON(http.StatusOK, &services.RenewalPriceResult{
+			Domain:   domain.Name,
+			Price:    0,
+			Currency: "CNY",
+			Source:   "free",
+		})
+		return
+	}
 	if price <= 0 {
 		c.JSON(http.StatusOK, &services.RenewalPriceResult{
 			Domain: domain.Name,
@@ -375,7 +390,16 @@ func BatchQueryRenewalPrice(c *gin.Context) {
 			}
 
 			price, source, errMsg := resolveRenewalPrice(dom.Name, registrar)
-			if price <= 0 {
+			if source == "free" {
+				r.Price = 0
+				r.Source = "free"
+				writeMu.Lock()
+				database.DB.Model(&dom).Updates(map[string]interface{}{
+					"renewal_price": 0,
+					"price_source":  "free",
+				})
+				writeMu.Unlock()
+			} else if price <= 0 {
 				r.Error = errMsg
 			} else {
 				r.Price = price

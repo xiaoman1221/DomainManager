@@ -22,35 +22,6 @@ const (
 	digitalPlatUserAgent  = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 
-// digitalPlatSuffixes lists the free domain extensions offered by DigitalPlat.
-var digitalPlatSuffixes = []string{
-	"dpdns.org",
-	"us.kg",
-	"qzz.io",
-	"xx.kg",
-	"qd.je",
-}
-
-// DigitalPlatSuffixes returns a copy of the DigitalPlat free-domain suffixes
-// so callers (including the frontend) stay in sync with the backend list.
-func DigitalPlatSuffixes() []string {
-	out := make([]string, len(digitalPlatSuffixes))
-	copy(out, digitalPlatSuffixes)
-	return out
-}
-
-// IsDigitalPlatDomain reports whether the domain ends with a DigitalPlat free
-// domain suffix.
-func IsDigitalPlatDomain(domain string) bool {
-	name := strings.TrimSpace(strings.ToLower(domain))
-	for _, suffix := range digitalPlatSuffixes {
-		if name == suffix || strings.HasSuffix(name, "."+suffix) {
-			return true
-		}
-	}
-	return false
-}
-
 // digitalPlatErrMessage extracts a human-readable error message from an API
 // error body such as {"error":{"code":"invalid_api_key","message":"..."},"success":false}.
 func digitalPlatErrMessage(body []byte) string {

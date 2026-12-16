@@ -15,6 +15,7 @@ export default function Price() {
   const [params] = useSearchParams()
   const [domain, setDomain] = useState('')
   const [prices, setPrices] = useState([])
+  const [freeNote, setFreeNote] = useState('')
   const [loading, setLoading] = useState(false)
   const [tlds, setTlds] = useState([])
 
@@ -28,7 +29,13 @@ export default function Price() {
     try {
       const res = await comparePrices({ domain: d })
       setPrices(res.prices || [])
-      if (!res.prices || res.prices.length === 0) notify('info', '暂无该域名的比价数据')
+      if (res.free) {
+        setFreeNote(`${res.domain} 使用免费公共后缀 .${res.tld}，没有商业注册或续费价格。`)
+        notify('info', '这是免费二级域名，续费价为 0')
+      } else {
+        setFreeNote('')
+        if (!res.prices || res.prices.length === 0) notify('info', '暂无该域名的比价数据')
+      }
     } catch {
       /* interceptor */
     } finally {
@@ -94,7 +101,7 @@ export default function Price() {
 
   return (
     <div className="page">
-      <PageHead title="域名比价" sub="对比各注册商的注册 / 续费 / 转入价格" />
+      <PageHead title="域名比价" sub="对比各注册商的注册 / 续费 / 转入价格。免费二级域名（如 .dpdns.org、.pp.ua、.eu.org）显示为免费。" />
 
       <div className="panel mb-16">
         <div className="panel-body price-toolbar">
@@ -112,6 +119,9 @@ export default function Price() {
         </div>
       </div>
 
+      {freeNote && (
+        <Alert type="info" showIcon closable={false} style={{ marginBottom: 16 }} message={freeNote} />
+      )}
       {prices.length > 0 && (
         <Alert type="warning" showIcon closable={false} style={{ marginBottom: 16 }} message="当前价格为估算参考价（非实时注册商报价），仅用于比价参考。" />
       )}

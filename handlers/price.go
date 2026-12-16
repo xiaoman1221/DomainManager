@@ -25,6 +25,15 @@ func ComparePrices(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid domain format"})
 		return
 	}
+	if services.IsFreePublicSuffix(tld) {
+		c.JSON(http.StatusOK, gin.H{
+			"domain": domain,
+			"tld":    tld,
+			"free":   true,
+			"prices": []models.PriceResult{},
+		})
+		return
+	}
 
 	var dbPrices []models.DomainPrice
 	database.DB.Where("tld = ?", tld).Find(&dbPrices)

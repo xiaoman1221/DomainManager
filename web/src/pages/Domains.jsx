@@ -153,7 +153,12 @@ export default function Domains() {
   const handleQueryPrice = async (row) => {
     try {
       const res = await api.queryRenewalPrice(row.id)
-      if (res.price > 0) {
+      if (res.source === 'free') {
+        setDomains((list) =>
+          list.map((x) => (x.id === row.id ? { ...x, renewal_price: 0, price_source: 'free' } : x))
+        )
+        notify('success', `${row.name} 是免费二级域名，续费价为 0`)
+      } else if (res.price > 0) {
         setDomains((list) =>
           list.map((x) => (x.id === row.id ? { ...x, renewal_price: res.price, price_source: res.source || '' } : x))
         )
@@ -313,7 +318,7 @@ export default function Domains() {
     try {
       const res = await api.batchQueryRenewalPrice(selectedRowKeys)
       const data = res.data || []
-      const ok = data.filter((d) => d.price > 0).length
+      const ok = data.filter((d) => d.price > 0 || d.source === 'free').length
       notify('success', `批量查价完成：成功 ${ok}，失败 ${data.length - ok}`)
     } catch {
       /* interceptor */
@@ -531,7 +536,9 @@ export default function Domains() {
         sorter: true,
         align: 'right',
         render: (v, r) =>
-          v > 0 ? (
+          r.price_source === 'free' ? (
+            <span className="price-num">免费</span>
+          ) : v > 0 ? (
             <span className="price-num" style={{ color: r.price_source === 'fallback' ? '#2563eb' : '#d97706' }}>
               ¥{Number(v).toFixed(2)}
             </span>
@@ -741,7 +748,9 @@ export default function Domains() {
                     <Descriptions.Item label="备注" span={2}>{detail.note || '-'}</Descriptions.Item>
                     <Descriptions.Item label="自动续费">{detail.auto_renew ? '是' : '否'}</Descriptions.Item>
                     <Descriptions.Item label="续费价格">
-                      {detail.renewal_price > 0 ? (
+                      {detail.price_source === 'free' ? (
+                        <span className="price-num">免费</span>
+                      ) : detail.renewal_price > 0 ? (
                         <span className="price-num" style={{ color: detail.price_source === 'fallback' ? '#2563eb' : '#d97706' }}>
                           ¥{Number(detail.renewal_price).toFixed(2)}
                           {detail.price_source === 'fallback' && <Tag style={{ marginLeft: 6 }}>参考</Tag>}
