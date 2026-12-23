@@ -25,12 +25,16 @@ func refreshAutoDomains() {
 	database.DB.Where("auto_update = ? AND (whois_updated_at IS NULL OR whois_updated_at < ?)", true, cutoff).
 		Limit(20).Find(&whoisDomains)
 	for i := range whoisDomains {
-		if err := refreshWhoisForDomain(&whoisDomains[i]); err != nil {
-			log.Printf("[scheduler] whois %s: %v", whoisDomains[i].Name, err)
-		}
 		now := time.Now()
 		whoisDomains[i].WhoisUpdatedAt = &now
-		if err := database.DB.Save(&whoisDomains[i]).Error; err != nil {
+		if err := refreshWhoisForDomain(&whoisDomains[i]); err != nil {
+			log.Printf("[scheduler] whois %s: %v", whoisDomains[i].Name, err)
+			if saveErr := database.DB.Model(&whoisDomains[i]).Update("whois_updated_at", now).Error; saveErr != nil {
+				log.Printf("[scheduler] save whois timestamp %s: %v", whoisDomains[i].Name, saveErr)
+			}
+			continue
+		}
+		if err := database.DB.Model(&whoisDomains[i]).Updates(whoisUpdateFields(&whoisDomains[i])).Error; err != nil {
 			log.Printf("[scheduler] save whois %s: %v", whoisDomains[i].Name, err)
 		}
 	}
@@ -39,12 +43,19 @@ func refreshAutoDomains() {
 	database.DB.Where("update_icp = ? AND (icp_updated_at IS NULL OR icp_updated_at < ?)", true, cutoff).
 		Limit(20).Find(&icpDomains)
 	for i := range icpDomains {
-		if err := refreshICPForDomain(&icpDomains[i]); err != nil {
-			log.Printf("[scheduler] icp %s: %v", icpDomains[i].Name, err)
-		}
 		now := time.Now()
 		icpDomains[i].ICPUpdatedAt = &now
-		if err := database.DB.Save(&icpDomains[i]).Error; err != nil {
+		if err := refreshICPForDomain(&icpDomains[i]); err != nil {
+			log.Printf("[scheduler] icp %s: %v", icpDomains[i].Name, err)
+			if saveErr := database.DB.Model(&icpDomains[i]).Updates(map[string]interface{}{
+				"icp_status":     icpDomains[i].ICPStatus,
+				"icp_updated_at": now,
+			}).Error; saveErr != nil {
+				log.Printf("[scheduler] save icp timestamp %s: %v", icpDomains[i].Name, saveErr)
+			}
+			continue
+		}
+		if err := database.DB.Model(&icpDomains[i]).Updates(icpUpdateFields(&icpDomains[i])).Error; err != nil {
 			log.Printf("[scheduler] save icp %s: %v", icpDomains[i].Name, err)
 		}
 	}

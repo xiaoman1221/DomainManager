@@ -66,6 +66,8 @@ export default function Registrars() {
     try {
       const res = await api.getRegistrars()
       setRegistrars(res.data || [])
+    } catch {
+      /* interceptor */
     } finally {
       setLoading(false)
     }
@@ -108,12 +110,18 @@ export default function Registrars() {
       })
     } else {
       form.resetFields()
+      form.setFieldsValue({ enabled: true, sync_enabled: false, use_proxy: false })
     }
     setDialogOpen(true)
   }
 
   const handleSubmit = async () => {
-    const values = await form.validateFields()
+    let values
+    try {
+      values = await form.validateFields()
+    } catch {
+      return
+    }
     setSubmitLoading(true)
     try {
       if (editing) {
@@ -133,9 +141,13 @@ export default function Registrars() {
   }
 
   const handleDelete = async (id) => {
-    await api.deleteRegistrar(id)
-    notify('success', '注册商已删除')
-    fetchRegistrars()
+    try {
+      await api.deleteRegistrar(id)
+      notify('success', '注册商已删除')
+      fetchRegistrars()
+    } catch {
+      /* interceptor */
+    }
   }
 
   const toggleField = async (row, field) => {
@@ -164,6 +176,7 @@ export default function Registrars() {
         notify('success', res.message || `导入完成：新增 ${res.imported}，刷新 ${res.refreshed || 0}，跳过 ${res.skipped}`)
       }
       setImportOpen(false)
+      fetchRegistrars()
     } catch {
       /* interceptor */
     } finally {

@@ -43,7 +43,7 @@ type rainbowResponse struct {
 
 // RainbowEnabled reports whether the 彩虹聚合登录 client is configured.
 func RainbowEnabled() bool {
-	return config.AppConfig != nil && config.AppConfig.RainbowEnabled
+	return config.Snapshot().RainbowEnabled
 }
 
 // RainbowProviders returns the channels offered by the connect.php protocol.
@@ -68,25 +68,26 @@ func RainbowProviders() ([]OauthGoProvider, error) {
 
 // RainbowLoginURL requests a third-party authorization URL for the given type.
 func RainbowLoginURL(loginType, redirectURI, state string) (string, error) {
-	if !RainbowEnabled() {
+	snap := config.Snapshot()
+	if !snap.RainbowEnabled {
 		return "", ErrOauthGoNotConfigured
 	}
 
 	q := url.Values{}
 	q.Set("act", "login")
-	q.Set("appid", config.AppConfig.RainbowAppID)
-	q.Set("appkey", config.AppConfig.RainbowAppKey)
+	q.Set("appid", snap.RainbowAppID)
+	q.Set("appkey", snap.RainbowAppKey)
 	q.Set("type", loginType)
 	q.Set("redirect_uri", redirectURI)
 	if state != "" {
 		q.Set("state", state)
 	}
 
-	apiURL := strings.TrimRight(config.AppConfig.RainbowBaseURL, "/") + "/connect.php?" + q.Encode()
+	apiURL := strings.TrimRight(snap.RainbowBaseURL, "/") + "/connect.php?" + q.Encode()
 	client := &http.Client{Timeout: rainbowTimeout}
 	resp, err := client.Get(apiURL)
 	if err != nil {
-		return "", fmt.Errorf("failed to call 彩虹登录: %w", err)
+		return "", fmt.Errorf("failed to call 彩虹登录: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -113,21 +114,22 @@ func RainbowLoginURL(loginType, redirectURI, state string) (string, error) {
 
 // RainbowUserInfo exchanges a one-time code for the third-party user profile.
 func RainbowUserInfo(loginType, code string) (*OauthGoProfile, error) {
-	if !RainbowEnabled() {
+	snap := config.Snapshot()
+	if !snap.RainbowEnabled {
 		return nil, ErrOauthGoNotConfigured
 	}
 
 	form := url.Values{}
 	form.Set("act", "callback")
-	form.Set("appid", config.AppConfig.RainbowAppID)
-	form.Set("appkey", config.AppConfig.RainbowAppKey)
+	form.Set("appid", snap.RainbowAppID)
+	form.Set("appkey", snap.RainbowAppKey)
 	form.Set("type", loginType)
 	form.Set("code", code)
 
 	client := &http.Client{Timeout: rainbowTimeout}
-	resp, err := client.PostForm(strings.TrimRight(config.AppConfig.RainbowBaseURL, "/")+"/connect.php", form)
+	resp, err := client.PostForm(strings.TrimRight(snap.RainbowBaseURL, "/")+"/connect.php", form)
 	if err != nil {
-		return nil, fmt.Errorf("failed to call 彩虹登录: %w", err)
+		return nil, fmt.Errorf("failed to call 彩虹登录: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 

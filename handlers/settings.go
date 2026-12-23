@@ -52,7 +52,7 @@ func parsePathUint(c *gin.Context) (uint, bool) {
 
 func GetSystemSettings(c *gin.Context) {
 	var settings []models.SystemSetting
-	if err := database.DB.Find(&settings).Error; err != nil {
+	if err := database.DB.Where("`key` IN ?", config.DBSettingKeys).Find(&settings).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to get settings"})
 		return
 	}
@@ -129,10 +129,14 @@ func UpdateUserProfile(c *gin.Context) {
 
 	var req struct {
 		Nickname *string `json:"nickname"`
-		Email    string  `json:"email"`
+		Email    string  `json:"email" binding:"omitempty,email,max=128"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if req.Nickname != nil && len(*req.Nickname) > 64 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nickname too long (max 64)"})
 		return
 	}
 
@@ -289,15 +293,19 @@ func UpdateUser(c *gin.Context) {
 
 	var req struct {
 		Nickname  *string `json:"nickname"`
-		Email     string  `json:"email"`
+		Email     string  `json:"email" binding:"omitempty,email,max=128"`
 		RoleGroup string  `json:"role_group"`
-		UserGroup string  `json:"user_group"`
+		UserGroup *string `json:"user_group"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if len(req.UserGroup) > 64 {
+	if req.Nickname != nil && len(*req.Nickname) > 64 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nickname too long (max 64)"})
+		return
+	}
+	if req.UserGroup != nil && len(*req.UserGroup) > 64 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "user_group too long (max 64)"})
 		return
 	}
@@ -309,10 +317,6 @@ func UpdateUser(c *gin.Context) {
 	}
 
 	if req.Email != "" && req.Email != user.Email {
-		if len(req.Email) > 128 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "email too long"})
-			return
-		}
 		if emailTaken(req.Email, user.ID) {
 			c.JSON(http.StatusConflict, gin.H{"error": "email already exists"})
 			return
@@ -334,8 +338,8 @@ func UpdateUser(c *gin.Context) {
 		}
 		user.RoleGroup = req.RoleGroup
 	}
-	if req.UserGroup != user.UserGroup {
-		user.UserGroup = req.UserGroup
+	if req.UserGroup != nil && *req.UserGroup != user.UserGroup {
+		user.UserGroup = *req.UserGroup
 	}
 
 	if err := database.DB.Save(&user).Error; err != nil {
@@ -373,7 +377,34 @@ func DeleteUser(c *gin.Context) {
 
 	// Unscoped delete so the username/email unique indexes are released and a
 	// new account can be registered with the same credentials afterwards.
+	// Also purge user-owned records so background jobs/notifications stop
+	// running and sensitive credentials (registrar keys, cert private keys)
+	// are not left orphaned.
 	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		var channelIDs []uint
+		if err := tx.Model(&models.NotificationChannel{}).Unscoped().Where("user_id = ?", user.ID).Pluck("id", &channelIDs).Error; err != nil {
+			return err
+		}
+		if len(channelIDs) > 0 {
+			if err := tx.Where("channel_id IN ?", channelIDs).Delete(&models.NotificationLog{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Unscoped().Where("user_id = ?", user.ID).Delete(&models.ScheduledTask{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("user_id = ?", user.ID).Delete(&models.NotificationChannel{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("user_id = ?", user.ID).Delete(&models.Certificate{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("user_id = ?", user.ID).Delete(&models.Domain{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("user_id = ?", user.ID).Delete(&models.Registrar{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("user_id = ?", user.ID).Delete(&models.UserOAuthBinding{}).Error; err != nil {
 			return err
 		}

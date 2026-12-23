@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -86,15 +87,23 @@ func main() {
 		if clean == "" {
 			clean = "index.html"
 		}
-		if _, err := fs.Stat(sub, clean); err == nil {
+		if info, err := fs.Stat(sub, clean); err == nil && !info.IsDir() {
 			serveFile(c, clean)
 			return
 		}
 		serveFile(c, "index.html")
 	})
 
+	srv := &http.Server{
+		Addr:              ":" + config.AppConfig.Port,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	log.Printf("Server starting on port %s", config.AppConfig.Port)
-	if err := r.Run(":" + config.AppConfig.Port); err != nil {
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("failed to start server: %v", err)
 	}
 }

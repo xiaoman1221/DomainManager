@@ -51,7 +51,7 @@ func QueryICP(domain string) (*ICPInfo, error) {
 		return nil, err
 	}
 
-	apiBase := config.AppConfig.ICPAPIURL
+	apiBase := config.Snapshot().ICPAPIURL
 	if apiBase == "" {
 		apiBase = "http://127.0.0.1:16181"
 	}
@@ -66,7 +66,7 @@ func QueryICP(domain string) (*ICPInfo, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read ICP response: %w", err)
 	}
@@ -97,6 +97,7 @@ func QueryICP(domain string) (*ICPInfo, error) {
 		NatureName       string
 		UnitName         string
 		ServiceName      string
+		UpdateRecordTime string
 		found            bool
 	}
 	query := strings.ToLower(domain)
@@ -108,6 +109,7 @@ func QueryICP(domain string) (*ICPInfo, error) {
 			d.NatureName = item.NatureName
 			d.UnitName = item.UnitName
 			d.ServiceName = item.ServiceName
+			d.UpdateRecordTime = item.UpdateRecordTime
 			d.found = true
 			break
 		}
@@ -122,6 +124,7 @@ func QueryICP(domain string) (*ICPInfo, error) {
 		OwnerName:    d.UnitName,
 		OwnerType:    d.NatureName,
 		VerifyStatus: "已备案",
+		FilingDate:   parseISODate(d.UpdateRecordTime),
 		ServiceName:  d.ServiceName,
 	}
 	return info, nil

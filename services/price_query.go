@@ -1,11 +1,9 @@
 package services
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -35,13 +33,6 @@ func QueryRenewalPrice(domain string, registrar models.Registrar) (*RenewalPrice
 	}
 }
 
-func priceHTTPClient(registrar models.Registrar) *http.Client {
-	if registrar.UseProxy {
-		return NewRegistrarClient(registrar, 15*time.Second)
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
 func queryAliyunRenewalPrice(domain string, registrar models.Registrar) (*RenewalPriceResult, error) {
 	apiKey := registrar.APIKey
 	apiSecret := registrar.APISecret
@@ -63,7 +54,7 @@ func queryAliyunRenewalPrice(domain string, registrar models.Registrar) (*Renewa
 		"FeePeriod":        "1",
 		"Timestamp":        time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 		"SignatureMethod":  "HMAC-SHA1",
-		"SignatureNonce":   fmt.Sprintf("%d", time.Now().UnixNano()),
+		"SignatureNonce":   randomNonce(),
 		"SignatureVersion": "1.0",
 		"AccessKeyId":      apiKey,
 	}
@@ -75,14 +66,14 @@ func queryAliyunRenewalPrice(domain string, registrar models.Registrar) (*Renewa
 	}
 
 	apiURL := baseURL + "/?" + query.Encode()
-	client := priceHTTPClient(registrar)
+	client := NewRegistrarClient(registrar, 15*time.Second)
 	resp, err := client.Get(apiURL)
 	if err != nil {
-		return &RenewalPriceResult{Domain: domain, Error: err.Error()}, nil
+		return &RenewalPriceResult{Domain: domain, Error: sanitizeURLError(err).Error()}, nil
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRegistrarResponseBytes))
 	if err != nil {
 		return &RenewalPriceResult{Domain: domain, Error: err.Error()}, nil
 	}
@@ -146,72 +137,19 @@ func queryTencentRenewalPrice(domain string, registrar models.Registrar) (*Renew
 		host = "domain.intl.tencentcloudapi.com"
 	}
 
-	service := "domain"
-	action := "DescribeDomainPriceList"
-	version := "2018-08-08"
-	timestamp := time.Now().Unix()
-	payload := `{"Operation":["renew"],"Year":[1]}`
-
-	date := time.Unix(timestamp, 0).UTC().Format("2006-01-02")
-
-	httpRequestMethod := "POST"
-	canonicalURI := "/"
-	canonicalQueryString := ""
-	canonicalHeaders := "content-type:application/json\n" + "host:" + host + "\n"
-	signedHeaders := "content-type;host"
-	hashedRequestPayload := sha256Hex(payload)
-	canonicalRequest := fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n%s",
-		httpRequestMethod,
-		canonicalURI,
-		canonicalQueryString,
-		canonicalHeaders,
-		signedHeaders,
-		hashedRequestPayload)
-
-	credentialScope := fmt.Sprintf("%s/%s/tc3_request", date, service)
-	hashedCanonicalRequest := sha256Hex(canonicalRequest)
-	stringToSign := fmt.Sprintf("TC3-HMAC-SHA256\n%d\n%s\n%s",
-		timestamp,
-		credentialScope,
-		hashedCanonicalRequest)
-
-	secretDate := hmacSHA256(date, "TC3"+secretKey)
-	secretService := hmacSHA256(service, secretDate)
-	secretSigning := hmacSHA256("tc3_request", secretService)
-	signature := hex.EncodeToString([]byte(hmacSHA256(stringToSign, secretSigning)))
-
-	authorization := fmt.Sprintf("TC3-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-		secretID,
-		credentialScope,
-		signedHeaders,
-		signature)
-
-	apiURL := "https://" + host
-	req, err := http.NewRequest("POST", apiURL, strings.NewReader(payload))
-	if err != nil {
-		return &RenewalPriceResult{Domain: domain, Error: err.Error()}, nil
+	domainTLD := DomainTLD(domain)
+	if domainTLD == "" {
+		return &RenewalPriceResult{Domain: domain, Error: "invalid domain format"}, nil
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Host", host)
-	req.Header.Set("X-TC-Action", action)
-	req.Header.Set("X-TC-Version", version)
-	req.Header.Set("X-TC-Timestamp", fmt.Sprintf("%d", timestamp))
-	req.Header.Set("Authorization", authorization)
 
-	client := priceHTTPClient(registrar)
-	resp, err := client.Do(req)
-	if err != nil {
-		return &RenewalPriceResult{Domain: domain, Error: err.Error()}, nil
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
+	client := NewRegistrarClient(registrar, 15*time.Second)
+	body, statusCode, err := doTencentCloudRequest(client, secretID, secretKey, host, "DescribeDomainPriceList", `{"Operation":["renew"],"Year":[1]}`)
 	if err != nil {
 		return &RenewalPriceResult{Domain: domain, Error: err.Error()}, nil
 	}
 
-	if resp.StatusCode != 200 {
-		return &RenewalPriceResult{Domain: domain, Error: fmt.Sprintf("HTTP %d", resp.StatusCode)}, nil
+	if statusCode != 200 {
+		return &RenewalPriceResult{Domain: domain, Error: fmt.Sprintf("HTTP %d", statusCode)}, nil
 	}
 
 	var apiErr struct {
@@ -242,12 +180,10 @@ func queryTencentRenewalPrice(domain string, registrar models.Registrar) (*Renew
 		return &RenewalPriceResult{Domain: domain, Error: "failed to parse response"}, nil
 	}
 
-	domainTLD := DomainTLD(domain)
-
 	for _, p := range result.Response.PriceList {
 		if p.Operation == "renew" && p.Year == 1 {
 			// Accept either "com" or ".com" form returned by the API.
-			if domainTLD != "" && p.Tld != domainTLD && p.Tld != "."+domainTLD {
+			if !strings.EqualFold(p.Tld, domainTLD) && !strings.EqualFold(p.Tld, "."+domainTLD) {
 				continue
 			}
 			price := p.RealPrice

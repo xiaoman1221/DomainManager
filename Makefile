@@ -5,7 +5,7 @@ APP_NAME := domain-manager
 all: build-frontend build-backend
 
 build-frontend:
-	cd web && npm install && npm run build
+	cd web && npm ci && npm run build
 
 build-backend:
 	go build -o $(APP_NAME) .

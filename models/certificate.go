@@ -50,11 +50,11 @@ type CertificateCreateRequest struct {
 // "not provided" (nil, keep current) from "cleared" (empty string).
 type CertificateUpdateRequest struct {
 	Domain          string  `json:"domain"`
-	Issuer          string  `json:"issuer"`
-	NotBefore       string  `json:"not_before"`
-	NotAfter        string  `json:"not_after"`
+	Issuer          *string `json:"issuer"`
+	NotBefore       *string `json:"not_before"`
+	NotAfter        *string `json:"not_after"`
 	SubjectAltNames *string `json:"subject_alt_names"`
-	KeyAlgorithm    string  `json:"key_algorithm"`
+	KeyAlgorithm    *string `json:"key_algorithm"`
 	Source          string  `json:"source"`
 	Certificate     *string `json:"certificate"`
 	PrivateKey      *string `json:"private_key"`

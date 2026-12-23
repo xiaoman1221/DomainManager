@@ -14,38 +14,24 @@ import (
 )
 
 func QueryWhois(c *gin.Context) {
-	domain := c.Query("domain")
-	if domain == "" {
+	rawDomain := c.Query("domain")
+	if rawDomain == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "domain parameter is required"})
 		return
 	}
-	if _, err := services.ValidateDomainName(domain); err != nil {
+	domain, err := services.ValidateDomainName(rawDomain)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
 	userID := c.MustGet("user_id").(uint)
 	var saved models.Domain
-	var info *services.WhoisInfo
-	var err error
+	target := &models.Domain{Name: domain, UserID: userID}
 	if database.DB.Where("user_id = ? AND name = ?", userID, domain).First(&saved).Error == nil {
-		info, err = queryDomainWhois(&saved)
-	} else if services.IsPPUADomain(domain) {
-		info, err = services.QueryUaWhois(domain)
-		if err != nil {
-			log.Printf("UANIC WHOIS failed for %s, falling back to default WHOIS: %v", domain, err)
-			info, err = services.QueryWhois(domain)
-		}
-	} else if services.IsDigitalPlatDomain(domain) {
-		info, err = services.QueryDigitalPlatWhois(domain)
-		if err != nil {
-			log.Printf("DigitalPlat WHOIS failed for %s, falling back to default WHOIS: %v", domain, err)
-			info, err = services.QueryWhois(domain)
-		}
-	} else {
-		info, err = services.QueryWhois(domain)
+		target = &saved
 	}
-
+	info, err := queryDomainWhois(target)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -55,12 +41,13 @@ func QueryWhois(c *gin.Context) {
 }
 
 func QueryICP(c *gin.Context) {
-	domain := c.Query("domain")
-	if domain == "" {
+	rawDomain := c.Query("domain")
+	if rawDomain == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "domain parameter is required"})
 		return
 	}
-	if _, err := services.ValidateDomainName(domain); err != nil {
+	domain, err := services.ValidateDomainName(rawDomain)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -72,6 +59,41 @@ func QueryICP(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, info)
+}
+
+func whoisUpdateFields(domain *models.Domain) map[string]interface{} {
+	return map[string]interface{}{
+		"registrar_whois":    domain.RegistrarWhois,
+		"registrar_url":      domain.RegistrarURL,
+		"whois_server":       domain.WhoisServer,
+		"creation_date":      domain.CreationDate,
+		"updated_date":       domain.UpdatedDate,
+		"expiry_date":        domain.ExpiryDate,
+		"registrant_name":    domain.RegistrantName,
+		"registrant_org":     domain.RegistrantOrg,
+		"registrant_email":   domain.RegistrantEmail,
+		"registrant_phone":   domain.RegistrantPhone,
+		"registrant_country": domain.RegistrantCountry,
+		"nameservers":        domain.Nameservers,
+		"dnssec":             domain.DNSSEC,
+		"whois_status":       domain.WhoisStatus,
+		"whois_raw":          domain.WhoisRaw,
+		"whois_updated_at":   domain.WhoisUpdatedAt,
+	}
+}
+
+func icpUpdateFields(domain *models.Domain) map[string]interface{} {
+	return map[string]interface{}{
+		"icp_status":        domain.ICPStatus,
+		"icp_number":        domain.ICPNumber,
+		"icp_owner_name":    domain.ICPOwnerName,
+		"icp_owner_type":    domain.ICPOwnerType,
+		"icp_verify_status": domain.ICPVerifyStatus,
+		"icp_filing_date":   domain.ICPFilingDate,
+		"icp_service_name":  domain.ICPServiceName,
+		"icp_service_url":   domain.ICPServiceURL,
+		"icp_updated_at":    domain.ICPUpdatedAt,
+	}
 }
 
 func RefreshDomainInfo(c *gin.Context) {
@@ -89,12 +111,29 @@ func RefreshDomainInfo(c *gin.Context) {
 	whoisErr := refreshWhoisForDomain(&domain)
 	icpErr := refreshICPForDomain(&domain)
 
-	// Only record the WHOIS timestamp when the WHOIS refresh actually succeeded.
+	updates := map[string]interface{}{}
+	now := time.Now()
 	if whoisErr == nil {
-		now := time.Now()
 		domain.WhoisUpdatedAt = &now
+		for k, v := range whoisUpdateFields(&domain) {
+			updates[k] = v
+		}
 	}
-	database.DB.Save(&domain)
+	if icpErr == nil {
+		domain.ICPUpdatedAt = &now
+		for k, v := range icpUpdateFields(&domain) {
+			updates[k] = v
+		}
+	} else {
+		updates["icp_status"] = domain.ICPStatus
+	}
+	if len(updates) > 0 {
+		if err := database.DB.Model(&domain).Updates(updates).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save refreshed domain"})
+			return
+		}
+		database.DB.Where("id = ? AND user_id = ?", id, userID).First(&domain)
+	}
 
 	resp := gin.H{
 		"message": "refresh completed",
@@ -199,7 +238,11 @@ func refreshICPForDomain(domain *models.Domain) error {
 	info, err := services.QueryICP(domain.Name)
 	if err != nil {
 		log.Printf("ICP query failed for %s: %v", domain.Name, err)
-		domain.ICPStatus = "failed"
+		// Preserve an already-known status (such as "registered") across
+		// transient ICP API outages.
+		if domain.ICPStatus == "" || domain.ICPStatus == "unknown" {
+			domain.ICPStatus = "failed"
+		}
 		return err
 	}
 
@@ -289,9 +332,13 @@ func QueryRenewalPrice(c *gin.Context) {
 
 	price, source, errMsg := resolveRenewalPrice(domain.Name, lookupRegistrar(domain.Registrar, userID))
 	if source == "free" {
-		domain.RenewalPrice = 0
-		domain.PriceSource = "free"
-		database.DB.Save(&domain)
+		if err := database.DB.Model(&domain).Updates(map[string]interface{}{
+			"renewal_price": 0,
+			"price_source":  "free",
+		}).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save renewal price"})
+			return
+		}
 		c.JSON(http.StatusOK, &services.RenewalPriceResult{
 			Domain:   domain.Name,
 			Price:    0,
@@ -308,9 +355,13 @@ func QueryRenewalPrice(c *gin.Context) {
 		return
 	}
 
-	domain.RenewalPrice = price
-	domain.PriceSource = source
-	database.DB.Save(&domain)
+	if err := database.DB.Model(&domain).Updates(map[string]interface{}{
+		"renewal_price": price,
+		"price_source":  source,
+	}).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save renewal price"})
+		return
+	}
 
 	c.JSON(http.StatusOK, &services.RenewalPriceResult{
 		Domain:   domain.Name,

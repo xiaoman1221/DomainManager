@@ -4,6 +4,7 @@ import (
 	"DomainManager/config"
 	"DomainManager/models"
 	"log"
+	"os"
 
 	"github.com/glebarez/sqlite"
 	"golang.org/x/crypto/bcrypt"
@@ -18,6 +19,14 @@ func Init() {
 	if err != nil {
 		log.Fatalf("failed to connect database: %v", err)
 	}
+
+	if sqlDB, err := DB.DB(); err == nil {
+		// SQLite only supports one writer at a time; bounding open connections
+		// and configuring busy_timeout + WAL prevents transient SQLITE_BUSY errors.
+		sqlDB.SetMaxOpenConns(1)
+	}
+	DB.Exec("PRAGMA journal_mode=WAL")
+	DB.Exec("PRAGMA busy_timeout=5000")
 
 	err = DB.AutoMigrate(
 		&models.User{},
@@ -36,8 +45,8 @@ func Init() {
 	}
 
 	seedAdmin()
-	assignLegacyRegistrarOwners()
 	migrateUserRoleGroups()
+	assignLegacyRegistrarOwners()
 	migrateOauthBindings()
 	log.Println("database initialized successfully")
 }
@@ -118,12 +127,21 @@ func seedAdmin() {
 	// Only bootstrap an admin on a completely empty user table. Recreating
 	// admin/123456 whenever that username is missing would resurrect a public
 	// password after the account was deleted.
-	DB.Model(&models.User{}).Count(&count)
+	if err := DB.Model(&models.User{}).Count(&count).Error; err != nil {
+		log.Printf("failed to count users: %v", err)
+		return
+	}
 	if count > 0 {
 		return
 	}
 
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte("123456"), bcrypt.DefaultCost)
+	password := os.Getenv("ADMIN_PASSWORD")
+	usingDefault := password == ""
+	if usingDefault {
+		password = "123456"
+	}
+
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		log.Printf("failed to hash admin password: %v", err)
 		return
@@ -142,7 +160,11 @@ func seedAdmin() {
 		return
 	}
 
-	log.Println("default admin account created (username: admin, password: 123456)")
+	if usingDefault {
+		log.Println("WARNING: default admin account created with fallback password (username: admin, password: 123456). Change it immediately or set ADMIN_PASSWORD before first boot.")
+	} else {
+		log.Println("default admin account created (username: admin, password from ADMIN_PASSWORD)")
+	}
 }
 
 // assignLegacyRegistrarOwners migrates registrar rows created before the

@@ -7,6 +7,19 @@ import AuthDialog from '../components/AuthDialog'
 import { notify } from '../utils/toast'
 import * as authApi from '../api/auth'
 
+function safeHref(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return null
+  if (s.startsWith('/')) return s
+  try {
+    const u = new URL(s)
+    if (u.protocol === 'http:' || u.protocol === 'https:') return u.href
+  } catch {
+    /* ignore invalid URL */
+  }
+  return null
+}
+
 export default function Login() {
   const { login, register, applyAuth } = useAuth()
   const navigate = useNavigate()
@@ -28,9 +41,11 @@ export default function Login() {
     if (location.pathname !== '/register') {
       setMode('login')
       setOpen(false)
-      return
     }
-    if (siteConfig === null) return // wait for the public config to load
+  }, [location.pathname])
+
+  useEffect(() => {
+    if (location.pathname !== '/register' || siteConfig === null) return
     if (!registrationEnabled) {
       setMode('login')
       setOpen(false)
@@ -178,16 +193,18 @@ export default function Login() {
           <div>{siteConfig?.footer?.description || 'Domain Manager · 域名管理与比价平台'}</div>
           {(siteConfig?.sns || []).length > 0 && (
             <div className="footnote-links">
-              {(siteConfig.sns || []).map((s, i) => (
-                <a key={i} href={s.url} target="_blank" rel="noreferrer">{s.label}</a>
-              ))}
+              {(siteConfig.sns || []).map((s, i) => {
+                const href = safeHref(s.url)
+                return href ? <a key={i} href={href} target="_blank" rel="noreferrer">{s.label}</a> : null
+              })}
             </div>
           )}
           {(siteConfig?.footer?.links || []).length > 0 && (
             <div className="footnote-links">
-              {(siteConfig.footer.links || []).map((l, i) => (
-                <a key={i} href={l.url} target="_blank" rel="noreferrer">{l.label}</a>
-              ))}
+              {(siteConfig.footer.links || []).map((l, i) => {
+                const href = safeHref(l.url)
+                return href ? <a key={i} href={href} target="_blank" rel="noreferrer">{l.label}</a> : null
+              })}
             </div>
           )}
           <div>

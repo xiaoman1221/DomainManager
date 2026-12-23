@@ -13,12 +13,17 @@ import (
 	"DomainManager/models"
 )
 
-const maxScheduledIntervalMinutes = 366 * 24 * 60
+const (
+	maxScheduledIntervalMinutes = 366 * 24 * 60
+	scheduledFailureCooldown    = 30 * time.Minute
+)
 
 var (
-	schedulerMu   sync.Mutex
-	maintenanceMu sync.RWMutex
-	maintenanceFn func()
+	schedulerMu       sync.Mutex
+	maintenanceMu     sync.RWMutex
+	maintenanceFn     func()
+	taskBackoffMu     sync.Mutex
+	taskRetryNotAfter = map[uint]time.Time{}
 )
 
 // SetMaintenance registers the domain refresh and expiry job run on each tick.
@@ -71,14 +76,38 @@ func RunDueScheduledTasks() {
 		if !IsScheduledTaskDue(t, now) {
 			continue
 		}
+		if inTaskCooldown(t.ID, now) {
+			continue
+		}
 		if err := runScheduledTaskIfAwake(t); err != nil {
 			if errors.Is(err, ErrQuietHours) {
 				continue
 			}
+			markTaskFailed(t.ID, now)
 			log.Printf("[scheduler] task %d (%s) failed: %v", t.ID, t.Name, err)
 			continue
 		}
+		clearTaskCooldown(t.ID)
 	}
+}
+
+func inTaskCooldown(taskID uint, now time.Time) bool {
+	taskBackoffMu.Lock()
+	defer taskBackoffMu.Unlock()
+	until, ok := taskRetryNotAfter[taskID]
+	return ok && now.Before(until)
+}
+
+func markTaskFailed(taskID uint, now time.Time) {
+	taskBackoffMu.Lock()
+	defer taskBackoffMu.Unlock()
+	taskRetryNotAfter[taskID] = now.Add(scheduledFailureCooldown)
+}
+
+func clearTaskCooldown(taskID uint) {
+	taskBackoffMu.Lock()
+	defer taskBackoffMu.Unlock()
+	delete(taskRetryNotAfter, taskID)
 }
 
 // IsScheduledTaskDue reports whether a task should run at the given time.
@@ -90,14 +119,20 @@ func IsScheduledTaskDue(task models.ScheduledTask, now time.Time) bool {
 	return now.Sub(*task.LastRunAt) >= taskInterval(task.IntervalMinutes)
 }
 
-func taskInterval(minutes int) time.Duration {
+// ClampScheduledInterval normalizes a scheduled task interval into [1, maxScheduledIntervalMinutes]
+// minutes (falling back to ScheduledTaskIntervalDefault when <= 0).
+func ClampScheduledInterval(minutes int) int {
 	if minutes <= 0 {
-		minutes = models.ScheduledTaskIntervalDefault
+		return models.ScheduledTaskIntervalDefault
 	}
 	if minutes > maxScheduledIntervalMinutes {
-		minutes = maxScheduledIntervalMinutes
+		return maxScheduledIntervalMinutes
 	}
-	return time.Duration(minutes) * time.Minute
+	return minutes
+}
+
+func taskInterval(minutes int) time.Duration {
+	return time.Duration(ClampScheduledInterval(minutes)) * time.Minute
 }
 
 // runScheduledTaskIfAwake skips automatic pushes during quiet hours without
@@ -121,6 +156,7 @@ func RunScheduledTaskNow(task models.ScheduledTask) error {
 	if err != nil {
 		return err
 	}
+	clearTaskCooldown(task.ID)
 	now := time.Now()
 	if dbErr := database.DB.Model(&task).Update("last_run_at", now).Error; dbErr != nil {
 		log.Printf("[scheduler] failed to update last_run_at for task %d: %v", task.ID, dbErr)

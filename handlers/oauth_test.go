@@ -172,3 +172,14 @@ func TestOauthTicket(t *testing.T) {
 		t.Fatal("unknown ticket should be rejected")
 	}
 }
+
+func TestBuildOauthUsernamePreservesUppercaseOpenID(t *testing.T) {
+	u1 := buildOauthUsername("qq", "ABCDEF123456")
+	u2 := buildOauthUsername("qq", "FEDCBA654321")
+	if u1 != "oauth_qq_abcdef123456" {
+		t.Fatalf("u1 = %q, want oauth_qq_abcdef123456", u1)
+	}
+	if u1 == u2 {
+		t.Fatalf("distinct uppercase openIDs collided: %q", u1)
+	}
+}

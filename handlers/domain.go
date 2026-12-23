@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,9 +26,15 @@ func CreateDomain(c *gin.Context) {
 		return
 	}
 
+	normalizedName, err := services.ValidateDomainName(req.Name)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
 	domain := models.Domain{
 		UserID:      userID,
-		Name:        req.Name,
+		Name:        normalizedName,
 		Registrar:   req.Registrar,
 		Nameservers: req.Nameservers,
 		AutoRenew:   req.AutoRenew,
@@ -212,6 +219,10 @@ func DeleteDomain(c *gin.Context) {
 	id := c.Param("id")
 
 	result := database.DB.Where("id = ? AND user_id = ?", id, userID).Delete(&models.Domain{})
+	if result.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete domain"})
+		return
+	}
 	if result.RowsAffected == 0 {
 		c.JSON(http.StatusNotFound, gin.H{"error": "domain not found"})
 		return
@@ -230,8 +241,16 @@ func BatchDeleteDomains(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if len(req.IDs) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ids is required"})
+		return
+	}
 
 	result := database.DB.Where("id IN ? AND user_id = ?", req.IDs, userID).Delete(&models.Domain{})
+	if result.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete domains"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"deleted": result.RowsAffected})
 }
 
@@ -239,26 +258,68 @@ func BatchUpdateDomains(c *gin.Context) {
 	userID := c.MustGet("user_id").(uint)
 
 	var req struct {
-		IDs    []uint                 `json:"ids" binding:"required"`
-		Fields map[string]interface{} `json:"fields" binding:"required"`
+		IDs    []uint `json:"ids" binding:"required"`
+		Fields struct {
+			Registrar      *string  `json:"registrar"`
+			Status         *string  `json:"status"`
+			Note           *string  `json:"note"`
+			Group          *string  `json:"group"`
+			Tags           *string  `json:"tags"`
+			CertCount      *int     `json:"cert_count"`
+			AutoRenew      *bool    `json:"auto_renew"`
+			AutoUpdate     *bool    `json:"auto_update"`
+			UpdateICP      *bool    `json:"update_icp"`
+			ExpiryReminder *bool    `json:"expiry_reminder"`
+			RenewalPrice   *float64 `json:"renewal_price"`
+			Nameservers    *string  `json:"nameservers"`
+		} `json:"fields" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-
-	// Only allow updating a fixed set of safe fields.
-	allowedFields := map[string]bool{
-		"name": true, "registrar": true, "status": true, "note": true,
-		"group": true, "tags": true, "cert_count": true,
-		"auto_renew": true, "auto_update": true, "update_icp": true,
-		"expiry_reminder": true, "renewal_price": true, "nameservers": true,
+	if len(req.IDs) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ids is required"})
+		return
 	}
+
 	filtered := map[string]interface{}{}
-	for k, v := range req.Fields {
-		if allowedFields[k] {
-			filtered[k] = v
-		}
+	f := req.Fields
+	if f.Registrar != nil {
+		filtered["registrar"] = *f.Registrar
+	}
+	if f.Status != nil && *f.Status != "" {
+		filtered["status"] = *f.Status
+	}
+	if f.Note != nil {
+		filtered["note"] = *f.Note
+	}
+	if f.Group != nil {
+		filtered["group"] = *f.Group
+	}
+	if f.Tags != nil {
+		filtered["tags"] = *f.Tags
+	}
+	if f.CertCount != nil {
+		filtered["cert_count"] = *f.CertCount
+	}
+	if f.AutoRenew != nil {
+		filtered["auto_renew"] = *f.AutoRenew
+	}
+	if f.AutoUpdate != nil {
+		filtered["auto_update"] = *f.AutoUpdate
+	}
+	if f.UpdateICP != nil {
+		filtered["update_icp"] = *f.UpdateICP
+	}
+	if f.ExpiryReminder != nil {
+		filtered["expiry_reminder"] = *f.ExpiryReminder
+	}
+	if f.RenewalPrice != nil {
+		filtered["renewal_price"] = *f.RenewalPrice
+	}
+	if f.Nameservers != nil {
+		filtered["nameservers"] = *f.Nameservers
 	}
 	if len(filtered) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no allowed fields to update"})
@@ -319,14 +380,14 @@ func ExportDomains(c *gin.Context) {
 			expiry = d.ExpiryDate.Format("2006-01-02")
 		}
 		w.Write([]string{
-			d.Name,
-			d.Registrar,
+			sanitizeCSVCell(d.Name),
+			sanitizeCSVCell(d.Registrar),
 			expiry,
-			d.Group,
-			d.Tags,
-			d.Note,
+			sanitizeCSVCell(d.Group),
+			sanitizeCSVCell(d.Tags),
+			sanitizeCSVCell(d.Note),
 			strconv.FormatBool(d.AutoRenew),
-			d.Nameservers,
+			sanitizeCSVCell(d.Nameservers),
 			strconv.Itoa(d.CertCount),
 		})
 	}
@@ -343,7 +404,7 @@ func ImportDomainsCSV(c *gin.Context) {
 	}
 	defer file.Close()
 
-	reader := csv.NewReader(file)
+	reader := csv.NewReader(io.LimitReader(file, maxCSVUploadBytes))
 	records, err := reader.ReadAll()
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to parse CSV: " + err.Error()})
@@ -354,14 +415,18 @@ func ImportDomainsCSV(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "CSV file is empty or has no data rows"})
 		return
 	}
+	if len(records)-1 > maxCSVRows {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("CSV row count exceeds limit (%d)", maxCSVRows)})
+		return
+	}
 
 	colMap := newCSVColumnMap(records[0])
 	getCol := colMap.get
 
 	var imported, skipped, updated int
 	for _, row := range records[1:] {
-		domain := getCol(row, "域名")
-		if domain == "" || !strings.Contains(domain, ".") {
+		domain, err := services.ValidateDomainName(getCol(row, "域名"))
+		if err != nil {
 			skipped++
 			continue
 		}
@@ -398,11 +463,13 @@ func ImportDomainsCSV(c *gin.Context) {
 					updates["cert_count"] = v
 				}
 			}
-			if len(updates) > 0 {
-				if err := database.DB.Model(&existing).Updates(updates).Error; err != nil {
-					skipped++
-					continue
-				}
+			if len(updates) == 0 {
+				skipped++
+				continue
+			}
+			if err := database.DB.Model(&existing).Updates(updates).Error; err != nil {
+				skipped++
+				continue
 			}
 			updated++
 		} else if !errors.Is(result.Error, gorm.ErrRecordNotFound) {

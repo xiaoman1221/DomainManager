@@ -1,11 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button, Form, Input, Select, Switch, Tabs, Descriptions, Space, Checkbox } from 'antd'
 import { SaveOutlined, PlusOutlined, MinusCircleOutlined } from '@ant-design/icons'
 import * as api from '../api/settings'
-import * as authApi from '../api/auth'
 import { notify } from '../utils/toast'
 import PageHead from '../components/PageHead'
 import { useIsMobile } from '../utils/useIsMobile'
+
+const HTTP_URL_RULE = {
+  pattern: /^(https?:\/\/|\/)/i,
+  message: '链接必须以 http://、https:// 或 / 开头',
+}
 
 const SMTP_ENCRYPTIONS = [
   { value: 'none', label: '无（明文）' },
@@ -34,12 +38,20 @@ export default function Settings() {
 
   const [sysInfo, setSysInfo] = useState(null)
   const [oauthProviders, setOauthProviders] = useState([])
+  const [oauthReloadKey, setOauthReloadKey] = useState(0)
   const [saving, setSaving] = useState('')
+  const savedSettingsRef = useRef({})
   const oauthProvider = Form.useWatch('OAUTH_PROVIDER', oauthForm) || 'oauthgo'
+
+  const loadProviderTypes = (provider, settings) => {
+    const key = provider === 'rainbow' ? 'RAINBOW_ENABLED_TYPES' : 'OAUTHGO_ENABLED_TYPES'
+    return parseJSONArray(settings[key])
+  }
 
   useEffect(() => {
     api.getSystemSettings().then((res) => {
       const d = res || {}
+      savedSettingsRef.current = d
       basicForm.setFieldsValue({
         WHOIS_API_URL: d.WHOIS_API_URL || '',
         UA_WHOIS_SERVER: d.UA_WHOIS_SERVER || 'whois.ua:43',
@@ -47,17 +59,13 @@ export default function Settings() {
         DIGITALPLAT_RDAP_URL: d.DIGITALPLAT_RDAP_URL || '',
         PROXY_URL: d.PROXY_URL || '',
       })
-      const isRainbow = (d.OAUTH_PROVIDER || 'oauthgo') === 'rainbow'
-      let oauthTypes = []
-      try {
-        oauthTypes = JSON.parse(d[isRainbow ? 'RAINBOW_ENABLED_TYPES' : 'OAUTHGO_ENABLED_TYPES'] || '[]') || []
-      } catch { /* ignore */ }
+      const activeProvider = d.OAUTH_PROVIDER || 'oauthgo'
       accountForm.setFieldsValue({
         REGISTRATION_ENABLED: d.REGISTRATION_ENABLED !== 'false',
         OAUTHGO_AUTO_REGISTER: d.OAUTHGO_AUTO_REGISTER !== 'false',
       })
       oauthForm.setFieldsValue({
-        OAUTH_PROVIDER: d.OAUTH_PROVIDER || 'oauthgo',
+        OAUTH_PROVIDER: activeProvider,
         OAUTHGO_BASE_URL: d.OAUTHGO_BASE_URL || '',
         OAUTHGO_APP_ID: d.OAUTHGO_APP_ID || '',
         OAUTHGO_APP_KEY: d.OAUTHGO_APP_KEY || '',
@@ -66,7 +74,7 @@ export default function Settings() {
         RAINBOW_APP_ID: d.RAINBOW_APP_ID || '',
         RAINBOW_APP_KEY: d.RAINBOW_APP_KEY || '',
         RAINBOW_REDIRECT_URI: d.RAINBOW_REDIRECT_URI || '',
-        OAUTH_TYPES: oauthTypes,
+        OAUTH_TYPES: loadProviderTypes(activeProvider, d),
       })
       smtpForm.setFieldsValue({
         SMTP_ENABLED: d.SMTP_ENABLED !== 'false',
@@ -88,25 +96,59 @@ export default function Settings() {
       })
     }).catch(() => {})
     api.getSystemInfo().then(setSysInfo).catch(() => {})
-    authApi.getOauthProviders().then((res) => {
-      if (res?.enabled) setOauthProviders(res.providers || [])
-    }).catch(() => {})
   }, [basicForm, accountForm, oauthForm, smtpForm, snsForm, footerForm])
 
-  // Refresh the channel list whenever the active login service changes so the
-  // "启用登录方式" checkboxes always match the selected provider.
+  // Refresh the unfiltered upstream channel list whenever the selected login
+  // service changes or OAuth settings are saved.
   useEffect(() => {
-    authApi.getOauthProviders(oauthProvider).then((res) => {
-      if (res?.enabled) setOauthProviders(res.providers || [])
-    }).catch(() => {})
-  }, [oauthProvider])
+    let cancelled = false
+    api.getAdminOauthProviders(oauthProvider).then((res) => {
+      if (!cancelled) {
+        setOauthProviders(res?.enabled ? (res.providers || []) : [])
+      }
+    }).catch(() => {
+      if (!cancelled) setOauthProviders([])
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [oauthProvider, oauthReloadKey])
 
-  const saveForm = async (key, form, transform) => {
-    const values = await form.validateFields()
+  const handleOauthProviderChange = (nextProvider) => {
+    const d = savedSettingsRef.current || {}
+    if (nextProvider === 'rainbow') {
+      oauthForm.setFieldsValue({
+        RAINBOW_BASE_URL: oauthForm.getFieldValue('RAINBOW_BASE_URL') ?? d.RAINBOW_BASE_URL ?? '',
+        RAINBOW_APP_ID: oauthForm.getFieldValue('RAINBOW_APP_ID') ?? d.RAINBOW_APP_ID ?? '',
+        RAINBOW_APP_KEY: oauthForm.getFieldValue('RAINBOW_APP_KEY') ?? d.RAINBOW_APP_KEY ?? '',
+        RAINBOW_REDIRECT_URI: oauthForm.getFieldValue('RAINBOW_REDIRECT_URI') ?? d.RAINBOW_REDIRECT_URI ?? '',
+        OAUTH_TYPES: loadProviderTypes('rainbow', d),
+      })
+    } else {
+      oauthForm.setFieldsValue({
+        OAUTHGO_BASE_URL: oauthForm.getFieldValue('OAUTHGO_BASE_URL') ?? d.OAUTHGO_BASE_URL ?? '',
+        OAUTHGO_APP_ID: oauthForm.getFieldValue('OAUTHGO_APP_ID') ?? d.OAUTHGO_APP_ID ?? '',
+        OAUTHGO_APP_KEY: oauthForm.getFieldValue('OAUTHGO_APP_KEY') ?? d.OAUTHGO_APP_KEY ?? '',
+        OAUTHGO_REDIRECT_URI: oauthForm.getFieldValue('OAUTHGO_REDIRECT_URI') ?? d.OAUTHGO_REDIRECT_URI ?? '',
+        OAUTH_TYPES: loadProviderTypes('oauthgo', d),
+      })
+    }
+  }
+
+  const saveForm = async (key, form, transform, onSaved) => {
+    let values
+    try {
+      values = await form.validateFields()
+    } catch {
+      return
+    }
+    const payload = transform(values)
     setSaving(key)
     try {
-      await api.updateSystemSettings(transform(values))
+      await api.updateSystemSettings(payload)
+      savedSettingsRef.current = { ...savedSettingsRef.current, ...payload }
       notify('success', '设置已保存并生效')
+      if (onSaved) onSaved()
     } catch {
       /* interceptor */
     } finally {
@@ -119,18 +161,32 @@ export default function Settings() {
     REGISTRATION_ENABLED: v.REGISTRATION_ENABLED ? 'true' : 'false',
     OAUTHGO_AUTO_REGISTER: v.OAUTHGO_AUTO_REGISTER ? 'true' : 'false',
   }))
-  const saveOauth = () => saveForm('oauth', oauthForm, (v) => ({
-    OAUTH_PROVIDER: v.OAUTH_PROVIDER || 'oauthgo',
-    OAUTHGO_BASE_URL: v.OAUTHGO_BASE_URL || '',
-    OAUTHGO_APP_ID: v.OAUTHGO_APP_ID || '',
-    OAUTHGO_APP_KEY: v.OAUTHGO_APP_KEY || '',
-    OAUTHGO_REDIRECT_URI: v.OAUTHGO_REDIRECT_URI || '',
-    RAINBOW_BASE_URL: v.RAINBOW_BASE_URL || '',
-    RAINBOW_APP_ID: v.RAINBOW_APP_ID || '',
-    RAINBOW_APP_KEY: v.RAINBOW_APP_KEY || '',
-    RAINBOW_REDIRECT_URI: v.RAINBOW_REDIRECT_URI || '',
-    [(v.OAUTH_PROVIDER || 'oauthgo') === 'rainbow' ? 'RAINBOW_ENABLED_TYPES' : 'OAUTHGO_ENABLED_TYPES']: JSON.stringify(v.OAUTH_TYPES || []),
-  }))
+  const saveOauth = () => saveForm(
+    'oauth',
+    oauthForm,
+    (v) => {
+      const provider = v.OAUTH_PROVIDER || 'oauthgo'
+      if (provider === 'rainbow') {
+        return {
+          OAUTH_PROVIDER: 'rainbow',
+          RAINBOW_BASE_URL: v.RAINBOW_BASE_URL || '',
+          RAINBOW_APP_ID: v.RAINBOW_APP_ID || '',
+          RAINBOW_APP_KEY: v.RAINBOW_APP_KEY || '',
+          RAINBOW_REDIRECT_URI: v.RAINBOW_REDIRECT_URI || '',
+          RAINBOW_ENABLED_TYPES: JSON.stringify(v.OAUTH_TYPES || []),
+        }
+      }
+      return {
+        OAUTH_PROVIDER: 'oauthgo',
+        OAUTHGO_BASE_URL: v.OAUTHGO_BASE_URL || '',
+        OAUTHGO_APP_ID: v.OAUTHGO_APP_ID || '',
+        OAUTHGO_APP_KEY: v.OAUTHGO_APP_KEY || '',
+        OAUTHGO_REDIRECT_URI: v.OAUTHGO_REDIRECT_URI || '',
+        OAUTHGO_ENABLED_TYPES: JSON.stringify(v.OAUTH_TYPES || []),
+      }
+    },
+    () => setOauthReloadKey((k) => k + 1)
+  )
   const saveSMTP = () => saveForm('smtp', smtpForm, (v) => ({
     SMTP_ENABLED: v.SMTP_ENABLED ? 'true' : 'false',
     SMTP_HOST: v.SMTP_HOST || '',
@@ -196,6 +252,7 @@ export default function Settings() {
         <Form form={oauthForm} layout="vertical" requiredMark={false} style={{ maxWidth: 560 }}>
           <Form.Item name="OAUTH_PROVIDER" label="第三方登录服务" extra="选择接入 OauthGo 或 彩虹聚合登录（connect.php 协议）">
             <Select
+              onChange={handleOauthProviderChange}
               options={[
                 { value: 'oauthgo', label: 'OauthGo' },
                 { value: 'rainbow', label: '彩虹登录（彩虹聚合登录）' },
@@ -264,7 +321,7 @@ export default function Settings() {
                     <Form.Item {...rest} name={[name, 'label']} rules={[{ required: true, message: '名称必填' }]} style={{ marginBottom: 0 }}>
                       <Input placeholder="名称（如 GitHub）" style={{ width: 160 }} />
                     </Form.Item>
-                    <Form.Item {...rest} name={[name, 'url']} rules={[{ required: true, message: '链接必填' }]} style={{ marginBottom: 0 }}>
+                    <Form.Item {...rest} name={[name, 'url']} rules={[{ required: true, message: '链接必填' }, HTTP_URL_RULE]} style={{ marginBottom: 0 }}>
                       <Input placeholder="https://..." style={{ width: 280 }} />
                     </Form.Item>
                     <MinusCircleOutlined onClick={() => remove(name)} style={{ color: '#a8a29e' }} />
@@ -298,7 +355,7 @@ export default function Settings() {
                     <Form.Item {...rest} name={[name, 'label']} rules={[{ required: true, message: '名称必填' }]} style={{ marginBottom: 0 }}>
                       <Input placeholder="名称（如 关于我们）" style={{ width: 160 }} />
                     </Form.Item>
-                    <Form.Item {...rest} name={[name, 'url']} rules={[{ required: true, message: '链接必填' }]} style={{ marginBottom: 0 }}>
+                    <Form.Item {...rest} name={[name, 'url']} rules={[{ required: true, message: '链接必填' }, HTTP_URL_RULE]} style={{ marginBottom: 0 }}>
                       <Input placeholder="https://..." style={{ width: 280 }} />
                     </Form.Item>
                     <MinusCircleOutlined onClick={() => remove(name)} style={{ color: '#a8a29e' }} />

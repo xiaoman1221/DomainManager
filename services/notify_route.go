@@ -130,17 +130,33 @@ func BuildExpiryNotice(domains []models.Domain, certs []models.Certificate) Expi
 func DeliverChannels(channels []models.NotificationChannel, title, content string) int {
 	svc := NewNotificationService()
 	sent := 0
+	userCache := map[uint]*models.User{}
 	for _, ch := range channels {
-		cfg := ApplyGlobalSMTPDefaults(ch.Type, ch.Config)
+		var userEmail string
+		restrictGlobal := true
+		if ch.Type == "email" && ch.UserID != 0 {
+			u, ok := userCache[ch.UserID]
+			if !ok {
+				var loaded models.User
+				if err := database.DB.First(&loaded, ch.UserID).Error; err == nil {
+					u = &loaded
+				}
+				userCache[ch.UserID] = u
+			}
+			if u != nil {
+				userEmail = u.Email
+				restrictGlobal = u.RoleGroup != "admin"
+			}
+		}
 		entry := models.NotificationLog{
 			ChannelID: ch.ID,
 			Title:     title,
 			Content:   content,
 			Status:    "success",
 		}
-		if err := svc.SendByType(ch.Type, cfg, title, content); err != nil {
+		if err := svc.SendChannelWithPolicy(ch.Type, ch.Config, title, content, userEmail, restrictGlobal); err != nil {
 			entry.Status = "failed"
-			entry.Error = err.Error()
+			entry.Error = SanitizeNotificationError(err)
 			log.Printf("[notify] channel %d (%s): %v", ch.ID, ch.Type, err)
 		} else {
 			sent++
@@ -150,4 +166,25 @@ func DeliverChannels(channels []models.NotificationChannel, title, content strin
 		}
 	}
 	return sent
+}
+
+// SanitizeNotificationError avoids exposing raw network dial/TLS/banner errors
+// to users (which could act as an internal port-scanning oracle) while keeping
+// clear configuration/API errors readable.
+func SanitizeNotificationError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	for _, prefix := range []string{
+		"notification delivery failed",
+		"failed to connect to SMTP server",
+		"failed to start SMTP session",
+		"failed to start TLS",
+	} {
+		if strings.HasPrefix(msg, prefix) {
+			return "通知发送失败，请检查渠道配置或网络连通性"
+		}
+	}
+	return truncate(msg, 300)
 }

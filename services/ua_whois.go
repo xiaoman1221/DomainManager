@@ -3,6 +3,7 @@ package services
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -17,17 +18,18 @@ const uaWhoisServerDefault = "whois.ua:43"
 // IsPPUADomain reports whether the domain is a *.pp.ua free second-level
 // domain such as example.pp.ua. The zone name itself (pp.ua) is not counted.
 func IsPPUADomain(domain string) bool {
-	name := strings.TrimSpace(strings.ToLower(domain))
-	if name == "pp.ua" {
+	name := normalizeDomain(domain)
+	if name == "" || strings.HasPrefix(name, ".") {
 		return false
 	}
-	return strings.HasSuffix(name, ".pp.ua")
+	item, ok := matchFreeSuffix(name)
+	return ok && item.kind == kindPPUA && name != item.name
 }
 
 // uaWhoisServer returns the configured UANIC whois server address.
 func uaWhoisServer() string {
-	if config.AppConfig != nil && config.AppConfig.UaWhoisServer != "" {
-		return config.AppConfig.UaWhoisServer
+	if s := config.Snapshot().UaWhoisServer; s != "" {
+		return s
 	}
 	return uaWhoisServerDefault
 }
@@ -56,7 +58,7 @@ func QueryUaWhois(domain string) (*WhoisInfo, error) {
 	}
 
 	var sb strings.Builder
-	scanner := bufio.NewScanner(conn)
+	scanner := bufio.NewScanner(io.LimitReader(conn, 1<<20))
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		sb.WriteString(scanner.Text())
@@ -109,21 +111,29 @@ func parseUaWhois(domain, raw string) *WhoisInfo {
 				statuses = append(statuses, val)
 			}
 		case "created":
-			if t := parseUaWhoisDate(val); t != nil {
-				info.CreationDate = t
+			if info.CreationDate == nil {
+				if t := parseUaWhoisDate(val); t != nil {
+					info.CreationDate = t
+				}
 			}
 		case "modified":
-			if t := parseUaWhoisDate(val); t != nil {
-				info.UpdatedDate = t
+			if info.UpdatedDate == nil {
+				if t := parseUaWhoisDate(val); t != nil {
+					info.UpdatedDate = t
+				}
 			}
 		case "expires":
-			if t := parseUaWhoisDate(val); t != nil {
-				info.ExpiryDate = t
+			if info.ExpiryDate == nil {
+				if t := parseUaWhoisDate(val); t != nil {
+					info.ExpiryDate = t
+				}
 			}
 		case "nserver":
 			nameservers = append(nameservers, strings.ToLower(strings.Fields(val)[0]))
 		case "registrar":
-			info.Registrar = val
+			if info.Registrar == "" {
+				info.Registrar = val
+			}
 		case "organization":
 			if info.RegistrantOrg == "" {
 				info.RegistrantOrg = val

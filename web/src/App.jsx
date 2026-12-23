@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { lazy, Suspense } from 'react'
+import { Button, Result } from 'antd'
 import MainLayout from './layouts/MainLayout'
 import { useAuth } from './context/AuthContext'
 
@@ -33,9 +34,19 @@ function GuestOnly({ children }) {
 
 // AdminOnly gates pages reserved for the admin role group.
 function AdminOnly({ children }) {
-  const { token, user, ready } = useAuth()
+  const { token, user, ready, fetchProfile } = useAuth()
   if (!token) return <Navigate to="/login" replace />
-  if (!ready || !user) return null
+  if (!ready) return null
+  if (!user) {
+    return (
+      <Result
+        status="warning"
+        title="无法加载用户信息"
+        subTitle="请检查网络连接后重试"
+        extra={<Button type="primary" onClick={fetchProfile}>重试</Button>}
+      />
+    )
+  }
   if (user.role_group !== 'admin') return <Navigate to="/" replace />
   return children
 }

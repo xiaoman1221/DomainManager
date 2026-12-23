@@ -171,14 +171,14 @@ func UpdateCertificate(c *gin.Context) {
 	if req.Domain != "" {
 		cert.Domain = req.Domain
 	}
-	if req.Issuer != "" {
-		cert.Issuer = req.Issuer
+	if req.Issuer != nil {
+		cert.Issuer = *req.Issuer
 	}
 	if req.SubjectAltNames != nil {
 		cert.SubjectAltNames = *req.SubjectAltNames
 	}
-	if req.KeyAlgorithm != "" {
-		cert.KeyAlgorithm = req.KeyAlgorithm
+	if req.KeyAlgorithm != nil {
+		cert.KeyAlgorithm = *req.KeyAlgorithm
 	}
 	if req.Source != "" {
 		cert.Source = req.Source
@@ -195,26 +195,38 @@ func UpdateCertificate(c *gin.Context) {
 	if req.Status != "" {
 		cert.Status = req.Status
 	}
-	if req.NotBefore != "" {
-		t, err := services.ParseLocalDate(req.NotBefore)
-		if err != nil || t == nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid not_before format, use YYYY-MM-DD"})
-			return
+	if req.NotBefore != nil {
+		if strings.TrimSpace(*req.NotBefore) == "" {
+			cert.NotBefore = nil
+		} else {
+			t, err := services.ParseLocalDate(*req.NotBefore)
+			if err != nil || t == nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid not_before format, use YYYY-MM-DD"})
+				return
+			}
+			cert.NotBefore = t
 		}
-		cert.NotBefore = t
 	}
-	if req.NotAfter != "" {
-		t, err := services.ParseLocalDate(req.NotAfter)
-		if err != nil || t == nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid not_after format, use YYYY-MM-DD"})
-			return
-		}
-		cert.NotAfter = t
-		cert.IsExpired = services.CalendarBeforeToday(*t)
-		if cert.IsExpired {
-			cert.Status = "expired"
-		} else if cert.Status == "expired" || cert.Status == "" {
-			cert.Status = "active"
+	if req.NotAfter != nil {
+		if strings.TrimSpace(*req.NotAfter) == "" {
+			cert.NotAfter = nil
+			cert.IsExpired = false
+			if cert.Status == "expired" {
+				cert.Status = "active"
+			}
+		} else {
+			t, err := services.ParseLocalDate(*req.NotAfter)
+			if err != nil || t == nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid not_after format, use YYYY-MM-DD"})
+				return
+			}
+			cert.NotAfter = t
+			cert.IsExpired = services.CalendarBeforeToday(*t)
+			if cert.IsExpired {
+				cert.Status = "expired"
+			} else if cert.Status == "expired" || cert.Status == "" {
+				cert.Status = "active"
+			}
 		}
 	}
 
@@ -230,8 +242,13 @@ func DeleteCertificate(c *gin.Context) {
 	userID := c.MustGet("user_id").(uint)
 	id := c.Param("id")
 
-	if err := database.DB.Where("id = ? AND user_id = ?", id, userID).Delete(&models.Certificate{}).Error; err != nil {
+	res := database.DB.Where("id = ? AND user_id = ?", id, userID).Delete(&models.Certificate{})
+	if res.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete certificate"})
+		return
+	}
+	if res.RowsAffected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "certificate not found"})
 		return
 	}
 
@@ -275,7 +292,10 @@ func GetCertimateConfig(c *gin.Context) {
 	}
 
 	var config models.CertimateConfig
-	json.Unmarshal([]byte(setting.Value), &config)
+	if err := json.Unmarshal([]byte(setting.Value), &config); err != nil {
+		c.JSON(http.StatusOK, gin.H{"url": "", "username": "", "configured": false})
+		return
+	}
 
 	// The password is write-only; it is never echoed back to the client.
 	c.JSON(http.StatusOK, gin.H{"url": config.URL, "username": config.Username, "configured": true})
@@ -295,20 +315,9 @@ func SaveCertimateConfig(c *gin.Context) {
 		return
 	}
 
-	var setting models.SystemSetting
-	result := database.DB.Where("`key` = ?", "certimate_config").First(&setting)
-	if result.Error == nil {
-		setting.Value = string(jsonData)
-		if err := database.DB.Save(&setting).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save config"})
-			return
-		}
-	} else {
-		setting = models.SystemSetting{Key: "certimate_config", Value: string(jsonData)}
-		if err := database.DB.Create(&setting).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save config"})
-			return
-		}
+	if err := upsertSetting(database.DB, "certimate_config", string(jsonData)); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save config"})
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "saved"})

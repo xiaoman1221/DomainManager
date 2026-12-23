@@ -85,8 +85,12 @@ func TestParseNamecheapPage(t *testing.T) {
 
 func TestParseNamecheapPageError(t *testing.T) {
 	body := []byte(`<ApiResponse Status="ERROR"><Errors><Error Number="2014156">Invalid API Key</Error></Errors></ApiResponse>`)
-	if _, _, err := parseNamecheapPage(body); err == nil {
-		t.Error("expected error for ERROR status")
+	_, _, err := parseNamecheapPage(body)
+	if err == nil {
+		t.Fatal("expected error for ERROR status")
+	}
+	if err.Error() != "namecheap API error: Invalid API Key" {
+		t.Fatalf("error = %q, want detailed error message", err.Error())
 	}
 }
 
@@ -104,5 +108,8 @@ func TestParseNameSiloPage(t *testing.T) {
 	}
 	if domains[0].ExpiryDate == nil || domains[0].ExpiryDate.Format("2006-01-02") != "2027-03-04" {
 		t.Fatalf("expiry = %v", domains[0].ExpiryDate)
+	}
+	if domains[0].RegistrationDate == nil || domains[0].RegistrationDate.Format("2006-01-02") != "2020-01-02" {
+		t.Fatalf("registration_date = %v", domains[0].RegistrationDate)
 	}
 }

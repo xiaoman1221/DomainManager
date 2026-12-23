@@ -98,3 +98,45 @@ func TestMaintainUserCertificatesDedupeAndMatch(t *testing.T) {
 		t.Fatalf("cert_count = %d, want 2", saved.CertCount)
 	}
 }
+
+func TestExtractPrimaryDomainDNSWildcard(t *testing.T) {
+	if got := extractPrimaryDomain("DNS:*.example.com, DNS:example.com"); got != "example.com" {
+		t.Fatalf("extractPrimaryDomain = %q, want example.com", got)
+	}
+}
+
+func TestDedupeKeepsDistinctSerialWildcardAndApex(t *testing.T) {
+	config.AppConfig = &config.Config{
+		DBPath: filepath.Join(t.TempDir(), "test.db"),
+		JWTKey: "test-jwt",
+	}
+	database.Init()
+	t.Cleanup(func() {
+		if sqlDB, err := database.DB.DB(); err == nil {
+			sqlDB.Close()
+		}
+	})
+
+	user := models.User{Username: "dual-user", Email: "dual@example.com", Password: "x", RoleGroup: "user"}
+	if err := database.DB.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().Add(72 * time.Hour)
+	rows := []models.Certificate{
+		{UserID: user.ID, Domain: "example.com", SerialNumber: "111", KeyAlgorithm: "RSA 2048", Issuer: "Let's Encrypt", NotAfter: &exp, Status: "active"},
+		{UserID: user.ID, Domain: "*.example.com", SerialNumber: "222", KeyAlgorithm: "ECC P-256", Issuer: "Let's Encrypt", NotAfter: &exp, Status: "active"},
+	}
+	for i := range rows {
+		if err := database.DB.Create(&rows[i]).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := MaintainUserCertificates(user.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Removed != 0 {
+		t.Fatalf("distinct serial certs were erroneously removed: removed=%d", res.Removed)
+	}
+}

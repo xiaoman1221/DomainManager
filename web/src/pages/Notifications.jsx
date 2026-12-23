@@ -44,7 +44,7 @@ export default function Notifications() {
   // per-type config sub-forms
   const [bark, setBark] = useState({ server: '', key: '', group: '域名管理' })
   const [telegram, setTelegram] = useState({ bot_token: '', chat_id: '' })
-  const [email, setEmail] = useState({ smtp_host: '', smtp_port: '587', username: '', password: '', from: '', to: '', use_tls: false })
+  const [email, setEmail] = useState({ smtp_host: '', smtp_port: '', username: '', password: '', from: '', to: '', use_tls: false })
   const [webhook, setWebhook] = useState({ url: '', method: 'POST' })
 
   const fetchChannels = async () => {
@@ -52,6 +52,8 @@ export default function Notifications() {
     try {
       const res = await api.getNotificationChannels()
       setChannels(res.data || [])
+    } catch {
+      /* interceptor */
     } finally {
       setLoading(false)
     }
@@ -62,6 +64,8 @@ export default function Notifications() {
     try {
       const res = await api.getNotificationLogs()
       setLogs(res.data || [])
+    } catch {
+      /* interceptor */
     } finally {
       setLogsLoading(false)
     }
@@ -72,6 +76,8 @@ export default function Notifications() {
     try {
       const res = await api.getScheduledTasks()
       setSchedules(res.data || [])
+    } catch {
+      /* interceptor */
     } finally {
       setSchedLoading(false)
     }
@@ -92,6 +98,13 @@ export default function Notifications() {
     return ''
   }
 
+  const resetSubForms = () => {
+    setBark({ server: '', key: '', group: '域名管理' })
+    setTelegram({ bot_token: '', chat_id: '' })
+    setEmail({ smtp_host: '', smtp_port: '', username: '', password: '', from: '', to: '', use_tls: false })
+    setWebhook({ url: '', method: 'POST' })
+  }
+
   const parseConfig = (type, str) => {
     let obj = {}
     try {
@@ -101,22 +114,19 @@ export default function Notifications() {
     }
     if (type === 'bark') setBark({ server: '', key: '', group: '域名管理', ...obj })
     if (type === 'telegram') setTelegram({ bot_token: '', chat_id: '', ...obj })
-    if (type === 'email') setEmail({ smtp_host: '', smtp_port: '587', username: '', password: '', from: '', to: '', use_tls: false, ...obj })
+    if (type === 'email') setEmail({ smtp_host: '', smtp_port: '', username: '', password: '', from: '', to: '', use_tls: false, ...obj })
     if (type === 'webhook') setWebhook({ url: '', method: 'POST', ...obj })
   }
 
   const openDialog = (row) => {
     setEditing(row || null)
+    resetSubForms()
     if (row) {
       form.setFieldsValue({ name: row.name, type: row.type })
       parseConfig(row.type, row.config)
     } else {
       form.resetFields()
       form.setFieldsValue({ type: 'bark' })
-      setBark({ server: '', key: '', group: '域名管理' })
-      setTelegram({ bot_token: '', chat_id: '' })
-      setEmail({ smtp_host: '', smtp_port: '587', username: '', password: '', from: '', to: '', use_tls: false })
-      setWebhook({ url: '', method: 'POST' })
     }
     setDialogOpen(true)
   }
@@ -130,7 +140,12 @@ export default function Notifications() {
   }
 
   const handleSave = async () => {
-    const values = await form.validateFields()
+    let values
+    try {
+      values = await form.validateFields()
+    } catch {
+      return
+    }
     const invalid = channelError(values.type)
     if (invalid) {
       notify('warning', invalid)
@@ -156,9 +171,13 @@ export default function Notifications() {
   }
 
   const handleDelete = async (id) => {
-    await api.deleteNotificationChannel(id)
-    notify('success', '渠道已删除')
-    await fetchChannels()
+    try {
+      await api.deleteNotificationChannel(id)
+      notify('success', '渠道已删除')
+      await fetchChannels()
+    } catch {
+      /* interceptor */
+    }
   }
 
   const handleToggle = async (row) => {
@@ -179,17 +198,22 @@ export default function Notifications() {
   }
 
   const handleTest = async () => {
-    const values = await testForm.validateFields()
+    let values
+    try {
+      values = await testForm.validateFields()
+    } catch {
+      return
+    }
     setTesting(true)
     try {
       await api.testNotificationChannel(testChannel.id, values)
       notify('success', '测试发送成功')
       setTestOpen(false)
-      await fetchLogs()
     } catch {
       /* interceptor */
     } finally {
       setTesting(false)
+      await fetchLogs()
     }
   }
 
@@ -220,7 +244,12 @@ export default function Notifications() {
   }
 
   const handleSaveSched = async () => {
-    const values = await schedForm.validateFields()
+    let values
+    try {
+      values = await schedForm.validateFields()
+    } catch {
+      return
+    }
     setSchedSaving(true)
     try {
       const payload = { ...values, type: 'system_info', enabled: values.enabled !== false }
@@ -241,9 +270,13 @@ export default function Notifications() {
   }
 
   const handleDeleteSched = async (id) => {
-    await api.deleteScheduledTask(id)
-    notify('success', '定时任务已删除')
-    await fetchSchedules()
+    try {
+      await api.deleteScheduledTask(id)
+      notify('success', '定时任务已删除')
+      await fetchSchedules()
+    } catch {
+      /* interceptor */
+    }
   }
 
   const handleToggleSched = async (row) => {
@@ -355,7 +388,7 @@ export default function Notifications() {
               key: 'channels',
               label: `通知渠道`,
               children: (
-                <Table rowKey="id" columns={channelColumns} dataSource={channels} loading={loading} size="middle" pagination={false} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无通知渠道" /> }} />
+                <Table rowKey="id" columns={channelColumns} dataSource={channels} loading={loading} size="middle" pagination={false} scroll={{ x: 640 }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无通知渠道" /> }} />
               ),
             },
             {
@@ -364,7 +397,7 @@ export default function Notifications() {
               children: (
                 <div>
                   <Alert type="info" showIcon style={{ marginBottom: 16 }} message="系统信息优先发到邮件；没有邮件渠道时才发到已启用的 Bark、Telegram 或 Webhook。自动推送（含到期提醒）只在每天 8:00 到 22:00 发出，夜间会推迟到白天，不会记成已发送。到期提醒优先发到 Bark 和 Telegram，没有手机渠道时改用邮件，再没有才用 Webhook。手动「发送到期提醒」不受夜间限制，并同时包含 7 天内到期的域名和证书。" />
-                  <Table rowKey="id" columns={scheduleColumns} dataSource={schedules} loading={schedLoading} size="middle" pagination={false} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无定时推送任务，点击右上角「新建定时推送」创建" /> }} />
+                  <Table rowKey="id" columns={scheduleColumns} dataSource={schedules} loading={schedLoading} size="middle" pagination={false} scroll={{ x: 760 }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无定时推送任务，点击右上角「新建定时推送」创建" /> }} />
                 </div>
               ),
             },
@@ -403,13 +436,13 @@ export default function Notifications() {
           )}
           {type === 'email' && (
             <>
-              <Form.Item label="SMTP 服务器" required><Input value={email.smtp_host} onChange={(e) => setEmail({ ...email, smtp_host: e.target.value })} placeholder="smtp.gmail.com" /></Form.Item>
-              <Form.Item label="SMTP 端口" required><Input value={email.smtp_port} onChange={(e) => setEmail({ ...email, smtp_port: e.target.value })} placeholder="587" /></Form.Item>
+              <Form.Item label="SMTP 服务器"><Input value={email.smtp_host} onChange={(e) => setEmail({ ...email, smtp_host: e.target.value })} placeholder="留空则使用系统全局 SMTP 配置" /></Form.Item>
+              <Form.Item label="SMTP 端口"><Input value={email.smtp_port} onChange={(e) => setEmail({ ...email, smtp_port: e.target.value })} placeholder="587 / 465（留空使用全局配置）" /></Form.Item>
               <Form.Item label="用户名"><Input value={email.username} onChange={(e) => setEmail({ ...email, username: e.target.value })} placeholder="your-email@gmail.com" /></Form.Item>
               <Form.Item label="密码"><Input.Password value={email.password} onChange={(e) => setEmail({ ...email, password: e.target.value })} placeholder="SMTP 授权码" /></Form.Item>
               <Form.Item label="发件人"><Input value={email.from} onChange={(e) => setEmail({ ...email, from: e.target.value })} placeholder="your-email@gmail.com" /></Form.Item>
               <Form.Item label="收件人" required><Input value={email.to} onChange={(e) => setEmail({ ...email, to: e.target.value })} placeholder="多个邮箱用逗号分隔" /></Form.Item>
-              <Form.Item label="SSL(465)" valuePropName="checked">
+              <Form.Item label="启用 TLS / STARTTLS">
                 <Switch checked={email.use_tls} onChange={(v) => setEmail({ ...email, use_tls: v })} />
                 <span className="faint" style={{ marginLeft: 8, fontSize: 12 }}>端口 465 使用隐式 TLS；其他端口仅在开启 TLS 时协商 STARTTLS</span>
               </Form.Item>
@@ -419,7 +452,7 @@ export default function Notifications() {
             <>
               <Form.Item label="URL" required><Input value={webhook.url} onChange={(e) => setWebhook({ ...webhook, url: e.target.value })} placeholder="https://your-webhook-url.com/notify" /></Form.Item>
               <Form.Item label="请求方法">
-                <Select value={webhook.method} onChange={(v) => setWebhook({ ...webhook, method: v })} options={[{ value: 'POST', label: 'POST' }, { value: 'PUT', label: 'PUT' }]} />
+                <Select value={webhook.method} onChange={(v) => setWebhook({ ...webhook, method: v })} options={[{ value: 'POST', label: 'POST' }, { value: 'GET', label: 'GET' }]} />
               </Form.Item>
             </>
           )}

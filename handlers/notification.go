@@ -24,12 +24,24 @@ func ListNotificationChannels(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": channels})
 }
 
+func isValidNotificationType(t string) bool {
+	switch t {
+	case "bark", "telegram", "email", "webhook":
+		return true
+	}
+	return false
+}
+
 func CreateNotificationChannel(c *gin.Context) {
 	userID := c.MustGet("user_id").(uint)
 
 	var req models.NotificationChannelCreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if !isValidNotificationType(req.Type) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported notification type: " + req.Type})
 		return
 	}
 
@@ -46,7 +58,8 @@ func CreateNotificationChannel(c *gin.Context) {
 		Config:  req.Config,
 	}
 
-	if err := database.DB.Create(&channel).Error; err != nil {
+	// Select Enabled explicitly so false is persisted instead of GORM's default:true.
+	if err := database.DB.Select("UserID", "Name", "Type", "Enabled", "Config").Create(&channel).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create channel"})
 		return
 	}
@@ -74,6 +87,10 @@ func UpdateNotificationChannel(c *gin.Context) {
 		channel.Name = req.Name
 	}
 	if req.Type != "" {
+		if !isValidNotificationType(req.Type) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported notification type: " + req.Type})
+			return
+		}
 		channel.Type = req.Type
 	}
 	if req.Config != "" {
@@ -125,23 +142,22 @@ func TestNotificationChannel(c *gin.Context) {
 		return
 	}
 
-	cfg := channel.Config
+	var userEmail string
 	if channel.Type == "email" {
 		var user models.User
 		if err := database.DB.First(&user, userID).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load user"})
 			return
 		}
-		restricted, err := services.RestrictGlobalSMTPTest(cfg, user.Email)
-		if err != nil {
+		userEmail = user.Email
+		if _, err := services.RestrictGlobalSMTPTest(channel.Config, userEmail); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		cfg = restricted
 	}
 
 	svc := services.NewNotificationService()
-	err := svc.SendByType(channel.Type, services.ApplyGlobalSMTPDefaults(channel.Type, cfg), req.Title, req.Content)
+	err := svc.SendChannelWithPolicy(channel.Type, channel.Config, req.Title, req.Content, userEmail, true)
 
 	logEntry := models.NotificationLog{
 		ChannelID: channel.ID,
@@ -151,7 +167,7 @@ func TestNotificationChannel(c *gin.Context) {
 	}
 	if err != nil {
 		logEntry.Status = "failed"
-		logEntry.Error = err.Error()
+		logEntry.Error = services.SanitizeNotificationError(err)
 	}
 	database.DB.Create(&logEntry)
 

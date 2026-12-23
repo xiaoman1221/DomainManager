@@ -2,14 +2,18 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"mime"
 	"net"
 	"net/http"
 	"net/smtp"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,7 +72,11 @@ func NewNotificationService() *NotificationService {
 var notificationHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 func (s *NotificationService) SendBark(config BarkConfig, title, body string) error {
-	server := config.Server
+	key := strings.TrimSpace(config.Key)
+	if key == "" {
+		return fmt.Errorf("bark key is required")
+	}
+	server := strings.TrimSpace(config.Server)
 	if server == "" {
 		server = "https://api.day.app"
 	}
@@ -89,13 +97,13 @@ func (s *NotificationService) SendBark(config BarkConfig, title, body string) er
 	if _, err := ValidatePublicURL(server); err != nil {
 		return fmt.Errorf("notification delivery failed")
 	}
-	apiURL := fmt.Sprintf("%s/%s", strings.TrimRight(server, "/"), config.Key)
+	apiURL := fmt.Sprintf("%s/%s", strings.TrimRight(server, "/"), url.PathEscape(key))
 	resp, err := NewPublicHTTPClient(10 * time.Second).Post(apiURL, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return fmt.Errorf("notification delivery failed")
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("notification delivery failed")
 	}
@@ -104,15 +112,20 @@ func (s *NotificationService) SendBark(config BarkConfig, title, body string) er
 }
 
 func (s *NotificationService) SendTelegram(config TelegramConfig, title, body string) error {
-	if config.BotToken == "" || config.ChatID == "" {
+	token := strings.TrimSpace(config.BotToken)
+	chatID := strings.TrimSpace(config.ChatID)
+	if token == "" || chatID == "" {
 		return fmt.Errorf("telegram bot token and chat_id are required")
 	}
+	if strings.ContainsAny(token, " \t\r\n/?#@\\") {
+		return fmt.Errorf("invalid telegram bot token")
+	}
 
-	text := fmt.Sprintf("*%s*\n\n%s", title, body)
+	text := fmt.Sprintf("<b>%s</b>\n\n%s", html.EscapeString(title), html.EscapeString(body))
 	msg := TelegramMessage{
-		ChatID:    config.ChatID,
+		ChatID:    chatID,
 		Text:      text,
-		ParseMode: "Markdown",
+		ParseMode: "HTML",
 	}
 
 	jsonData, err := json.Marshal(msg)
@@ -120,60 +133,74 @@ func (s *NotificationService) SendTelegram(config TelegramConfig, title, body st
 		return fmt.Errorf("failed to marshal telegram message: %w", err)
 	}
 
-	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", config.BotToken)
+	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", url.PathEscape(token))
 	resp, err := notificationHTTPClient.Post(apiURL, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
-		return fmt.Errorf("failed to send telegram message: %w", err)
+		return fmt.Errorf("failed to send telegram message: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 
-	bodyResp, _ := io.ReadAll(resp.Body)
+	bodyResp, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("telegram API returned status %d: %s", resp.StatusCode, string(bodyResp))
+		return fmt.Errorf("telegram API returned status %d: %s", resp.StatusCode, truncate(string(bodyResp), 200))
 	}
 
 	return nil
 }
 
 func (s *NotificationService) SendWebhook(config WebhookConfig, title, body string) error {
-	if config.URL == "" {
+	rawURL := strings.TrimSpace(config.URL)
+	if rawURL == "" {
 		return fmt.Errorf("webhook URL is required")
 	}
 
-	method := strings.ToUpper(config.Method)
+	method := strings.ToUpper(strings.TrimSpace(config.Method))
 	if method == "" {
 		method = "POST"
 	}
 	if method != "POST" && method != "GET" {
 		return fmt.Errorf("notification delivery failed")
 	}
-	if _, err := ValidatePublicURL(config.URL); err != nil {
+	parsedURL, err := ValidatePublicURL(rawURL)
+	if err != nil {
 		return fmt.Errorf("notification delivery failed")
 	}
 
-	payload := map[string]string{
-		"title": title,
-		"body":  body,
-		"time":  time.Now().Format(time.RFC3339),
+	nowStr := time.Now().Format(time.RFC3339)
+	var req *http.Request
+	if method == "GET" {
+		q := parsedURL.Query()
+		q.Set("title", title)
+		q.Set("body", body)
+		q.Set("time", nowStr)
+		parsedURL.RawQuery = q.Encode()
+		req, err = http.NewRequest("GET", parsedURL.String(), nil)
+		if err != nil {
+			return fmt.Errorf("failed to create webhook request: %w", err)
+		}
+	} else {
+		payload := map[string]string{
+			"title": title,
+			"body":  body,
+			"time":  nowStr,
+		}
+		jsonData, err := json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("failed to marshal webhook payload: %w", err)
+		}
+		req, err = http.NewRequest(method, parsedURL.String(), bytes.NewBuffer(jsonData))
+		if err != nil {
+			return fmt.Errorf("failed to create webhook request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
 	}
-
-	jsonData, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("failed to marshal webhook payload: %w", err)
-	}
-
-	req, err := http.NewRequest(method, config.URL, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return fmt.Errorf("failed to create webhook request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := NewPublicHTTPClient(10 * time.Second).Do(req)
 	if err != nil {
 		return fmt.Errorf("notification delivery failed")
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("notification delivery failed")
 	}
@@ -182,8 +209,17 @@ func (s *NotificationService) SendWebhook(config WebhookConfig, title, body stri
 }
 
 func (s *NotificationService) SendEmail(config EmailConfig, subject, body string) error {
-	if config.SMTPHost == "" || config.SMTPPort == "" {
+	return s.sendEmail(config, subject, body, false)
+}
+
+func (s *NotificationService) sendEmail(config EmailConfig, subject, body string, publicOnly bool) error {
+	host := strings.TrimSpace(config.SMTPHost)
+	port := strings.TrimSpace(config.SMTPPort)
+	if host == "" || port == "" {
 		return fmt.Errorf("SMTP host and port are required")
+	}
+	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+		return fmt.Errorf("invalid SMTP port")
 	}
 	if config.From == "" {
 		config.From = config.Username
@@ -198,14 +234,33 @@ func (s *NotificationService) SendEmail(config EmailConfig, subject, body string
 		return fmt.Errorf("at least one recipient email is required")
 	}
 
-	addr := net.JoinHostPort(config.SMTPHost, config.SMTPPort)
-	tlsConfig := &tls.Config{ServerName: config.SMTPHost}
+	addr := net.JoinHostPort(host, port)
+	tlsConfig := &tls.Config{ServerName: host}
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
 
 	// Port 465 is implicit TLS. Other ports follow UseTLS: on means STARTTLS, off stays plain.
 	var conn net.Conn
 	var err error
-	if config.SMTPPort == "465" {
+	if publicOnly {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		rawConn, dialErr := DialPublicTCP(ctx, host, port, 15*time.Second)
+		cancel()
+		if dialErr != nil {
+			return fmt.Errorf("notification delivery failed")
+		}
+		if port == "465" {
+			tlsConn := tls.Client(rawConn, tlsConfig)
+			_ = tlsConn.SetDeadline(time.Now().Add(15 * time.Second))
+			if err = tlsConn.Handshake(); err != nil {
+				rawConn.Close()
+				return fmt.Errorf("notification delivery failed")
+			}
+			_ = tlsConn.SetDeadline(time.Time{})
+			conn = tlsConn
+		} else {
+			conn = rawConn
+		}
+	} else if port == "465" {
 		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsConfig)
 	} else {
 		conn, err = dialer.Dial("tcp", addr)
@@ -215,20 +270,20 @@ func (s *NotificationService) SendEmail(config EmailConfig, subject, body string
 	}
 	defer conn.Close()
 
-	client, err := smtp.NewClient(conn, config.SMTPHost)
+	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		return fmt.Errorf("failed to start SMTP session: %w", err)
 	}
 	defer client.Close()
 
-	if config.SMTPPort != "465" && config.UseTLS {
+	if port != "465" && config.UseTLS {
 		if err := client.StartTLS(tlsConfig); err != nil {
 			return fmt.Errorf("failed to start TLS: %w", err)
 		}
 	}
 
 	if config.Username != "" {
-		auth := smtp.PlainAuth("", config.Username, config.Password, config.SMTPHost)
+		auth := smtp.PlainAuth("", config.Username, config.Password, host)
 		if err := client.Auth(auth); err != nil {
 			return fmt.Errorf("SMTP authentication failed: %w", err)
 		}
@@ -264,6 +319,10 @@ func (s *NotificationService) SendEmail(config EmailConfig, subject, body string
 }
 
 func (s *NotificationService) SendByType(notificationType, configStr, title, body string) error {
+	return s.sendByType(notificationType, configStr, title, body, false)
+}
+
+func (s *NotificationService) sendByType(notificationType, configStr, title, body string, publicEmailOnly bool) error {
 	switch notificationType {
 	case "bark":
 		var config BarkConfig
@@ -284,7 +343,7 @@ func (s *NotificationService) SendByType(notificationType, configStr, title, bod
 		if err := json.Unmarshal([]byte(configStr), &config); err != nil {
 			return fmt.Errorf("invalid email config: %w", err)
 		}
-		return s.SendEmail(config, title, body)
+		return s.sendEmail(config, title, body, publicEmailOnly)
 
 	case "webhook":
 		var config WebhookConfig
@@ -296,6 +355,32 @@ func (s *NotificationService) SendByType(notificationType, configStr, title, bod
 	default:
 		return fmt.Errorf("unsupported notification type: %s", notificationType)
 	}
+}
+
+// SendChannelWithPolicy sends a notification for a stored channel while
+// enforcing SSRF protection on user-supplied SMTP hosts and recipient
+// restrictions when falling back to global SMTP.
+func (s *NotificationService) SendChannelWithPolicy(channelType, rawConfig, title, body, userEmail string, restrictGlobalRecipient bool) error {
+	if channelType != "email" {
+		return s.sendByType(channelType, rawConfig, title, body, false)
+	}
+	var raw EmailConfig
+	if err := json.Unmarshal([]byte(rawConfig), &raw); err != nil {
+		return fmt.Errorf("invalid email config: %w", err)
+	}
+	hasCustomHost := strings.TrimSpace(raw.SMTPHost) != ""
+	cfgStr := rawConfig
+	if !hasCustomHost {
+		if restrictGlobalRecipient {
+			restricted, err := RestrictGlobalSMTPTest(cfgStr, userEmail)
+			if err != nil {
+				return err
+			}
+			cfgStr = restricted
+		}
+		cfgStr = ApplyGlobalSMTPDefaults("email", cfgStr)
+	}
+	return s.sendByType("email", cfgStr, title, body, hasCustomHost)
 }
 
 // ApplyGlobalSMTPDefaults merges the system-wide SMTP settings (configured in
@@ -313,9 +398,13 @@ func ApplyGlobalSMTPDefaults(channelType, configStr string) string {
 	if err := json.Unmarshal([]byte(configStr), &cfg); err != nil {
 		return configStr
 	}
-	if cfg.SMTPHost == "" {
-		cfg.SMTPHost = config.GetSetting(config.SettingSMTPHost)
+	// Never merge system-wide SMTP credentials or defaults onto a channel that
+	// specifies its own SMTP server (doing so would exfiltrate global SMTP
+	// credentials to a user-controlled host).
+	if strings.TrimSpace(cfg.SMTPHost) != "" {
+		return configStr
 	}
+	cfg.SMTPHost = config.GetSetting(config.SettingSMTPHost)
 	if cfg.SMTPPort == "" {
 		cfg.SMTPPort = config.GetSetting(config.SettingSMTPPort)
 	}
@@ -332,8 +421,8 @@ func ApplyGlobalSMTPDefaults(channelType, configStr string) string {
 		cfg.FromName = config.GetSetting(config.SettingSMTPFromName)
 	}
 	if !cfg.UseTLS {
-		enc := config.GetSetting(config.SettingSMTPEncryption)
-		cfg.UseTLS = enc == "ssl" || enc == "tls"
+		enc := strings.ToLower(strings.TrimSpace(config.GetSetting(config.SettingSMTPEncryption)))
+		cfg.UseTLS = enc == "ssl" || enc == "tls" || enc == "starttls"
 	}
 	out, err := json.Marshal(cfg)
 	if err != nil {

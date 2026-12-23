@@ -202,10 +202,29 @@ func IsOauthGoAutoRegister() bool {
 	return GetSetting(SettingOauthGoAutoRegister) != "false"
 }
 
+// Snapshot returns a thread-safe value copy of the current runtime config.
+// DBSettings is nil in the copy; use GetSetting for DBSettings lookups.
+func Snapshot() Config {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+	if AppConfig == nil {
+		return Config{}
+	}
+	cp := *AppConfig
+	cp.DBSettings = nil
+	return cp
+}
+
 // RefreshOauthEnabled recomputes whether the configured third-party login
 // services are enabled (both OauthGo and 彩虹聚合登录 can be configured; the
 // active one is selected by OAUTH_PROVIDER).
 func RefreshOauthEnabled() {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	refreshOauthEnabledLocked()
+}
+
+func refreshOauthEnabledLocked() {
 	if AppConfig == nil {
 		return
 	}
@@ -277,7 +296,7 @@ func ApplyDBSettings(values map[string]string) {
 	if v, ok := values[SettingRainbowRedirectURI]; ok {
 		AppConfig.RainbowRedirectURI = v
 	}
-	RefreshOauthEnabled()
+	refreshOauthEnabledLocked()
 }
 
 // ActiveOauthProvider returns the third-party login service selected in
@@ -286,14 +305,16 @@ func ActiveOauthProvider() string {
 	if kind := strings.TrimSpace(GetSetting(SettingOauthProvider)); kind != "" {
 		return kind
 	}
-	if AppConfig != nil && AppConfig.OauthProvider != "" {
-		return AppConfig.OauthProvider
+	if cfg := Snapshot(); cfg.OauthProvider != "" {
+		return cfg.OauthProvider
 	}
 	return "oauthgo"
 }
 
 // DefaultDBSettingValue returns the initial value (from env) for a DB setting.
 func DefaultDBSettingValue(key string) string {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
 	if AppConfig == nil {
 		return ""
 	}

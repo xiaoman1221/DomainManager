@@ -158,7 +158,7 @@ export default function Price() {
       )}
 
       <div className="panel">
-        <Table rowKey={(r) => `${r.registrar}-${r.tld}`} columns={columns} dataSource={prices} loading={loading} pagination={false} size="middle" scroll={{ x: 720 }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请输入域名进行比价" /> }} />
+        <Table rowKey={(r, i) => `${r.registrar}-${r.tld}-${i}`} columns={columns} dataSource={prices} loading={loading} pagination={false} size="middle" scroll={{ x: 720 }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请输入域名进行比价" /> }} />
       </div>
 
       <Panel className="mt-16" title="支持的域名后缀" body>

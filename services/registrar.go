@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
@@ -21,6 +22,16 @@ import (
 
 	"DomainManager/models"
 )
+
+const maxRegistrarResponseBytes = 4 << 20
+
+func randomNonce() string {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf)
+}
 
 func FetchDomainsFromRegistrar(registrar models.Registrar) ([]models.Domain, error) {
 	switch registrar.Type {
@@ -80,7 +91,7 @@ func fetchAliyunDomains(registrar models.Registrar, baseURL string) ([]models.Do
 			"PageSize":         strconv.Itoa(pageSize),
 			"Timestamp":        time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 			"SignatureMethod":  "HMAC-SHA1",
-			"SignatureNonce":   fmt.Sprintf("%d", time.Now().UnixNano()),
+			"SignatureNonce":   randomNonce(),
 			"SignatureVersion": "1.0",
 			"AccessKeyId":      apiKey,
 		}
@@ -94,9 +105,9 @@ func fetchAliyunDomains(registrar models.Registrar, baseURL string) ([]models.Do
 
 		resp, err := client.Get(apiURL)
 		if err != nil {
-			return nil, fmt.Errorf("aliyun API request failed: %w", err)
+			return nil, fmt.Errorf("aliyun API request failed: %w", sanitizeURLError(err))
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRegistrarResponseBytes))
 		resp.Body.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("aliyun failed to read response: %w", readErr)
@@ -170,6 +181,57 @@ func parseAliyunPage(body []byte) ([]models.Domain, int, error) {
 	return domains, result.TotalItemNum, nil
 }
 
+// doTencentCloudRequest sends a TC3-HMAC-SHA256 signed JSON POST to Tencent
+// Cloud's domain API (shared by fetchTencentDomains and queryTencentRenewalPrice).
+func doTencentCloudRequest(client *http.Client, secretID, secretKey, host, action, payload string) ([]byte, int, error) {
+	const (
+		service = "domain"
+		version = "2018-08-08"
+	)
+	timestamp := time.Now().Unix()
+	date := time.Unix(timestamp, 0).UTC().Format("2006-01-02")
+
+	canonicalHeaders := "content-type:application/json\n" + "host:" + host + "\n"
+	signedHeaders := "content-type;host"
+	hashedRequestPayload := sha256Hex(payload)
+	canonicalRequest := fmt.Sprintf("POST\n/\n\n%s\n%s\n%s",
+		canonicalHeaders, signedHeaders, hashedRequestPayload)
+
+	credentialScope := fmt.Sprintf("%s/%s/tc3_request", date, service)
+	hashedCanonicalRequest := sha256Hex(canonicalRequest)
+	stringToSign := fmt.Sprintf("TC3-HMAC-SHA256\n%d\n%s\n%s",
+		timestamp, credentialScope, hashedCanonicalRequest)
+
+	secretDate := hmacSHA256(date, "TC3"+secretKey)
+	secretService := hmacSHA256(service, secretDate)
+	secretSigning := hmacSHA256("tc3_request", secretService)
+	signature := hex.EncodeToString([]byte(hmacSHA256(stringToSign, secretSigning)))
+	authorization := fmt.Sprintf("TC3-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
+		secretID, credentialScope, signedHeaders, signature)
+
+	req, err := http.NewRequest("POST", "https://"+host, strings.NewReader(payload))
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Host", host)
+	req.Header.Set("X-TC-Action", action)
+	req.Header.Set("X-TC-Version", version)
+	req.Header.Set("X-TC-Timestamp", fmt.Sprintf("%d", timestamp))
+	req.Header.Set("Authorization", authorization)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("tencent API request failed: %w", sanitizeURLError(err))
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRegistrarResponseBytes))
+	resp.Body.Close()
+	if readErr != nil {
+		return nil, resp.StatusCode, fmt.Errorf("failed to read tencent response: %w", readErr)
+	}
+	return body, resp.StatusCode, nil
+}
+
 // fetchTencentDomains lists all domains by paging through
 // DescribeDomainNameList (Limit max is 100; without paging only the first 50
 // would be returned).
@@ -180,10 +242,6 @@ func fetchTencentDomains(registrar models.Registrar, host string) ([]models.Doma
 		return nil, fmt.Errorf("tencent API secret_id/secret_key not configured")
 	}
 
-	service := "domain"
-	action := "DescribeDomainNameList"
-	version := "2018-08-08"
-
 	client := NewRegistrarClient(registrar, 15*time.Second)
 	const limit = 100
 	var all []models.Domain
@@ -191,56 +249,13 @@ func fetchTencentDomains(registrar models.Registrar, host string) ([]models.Doma
 	offset := 0
 	for {
 		payload := fmt.Sprintf(`{"Offset":%d,"Limit":%d}`, offset, limit)
-		timestamp := time.Now().Unix()
-		date := time.Unix(timestamp, 0).UTC().Format("2006-01-02")
-
-		// TC3-HMAC-SHA256 signing
-		httpRequestMethod := "POST"
-		canonicalURI := "/"
-		canonicalQueryString := ""
-		canonicalHeaders := "content-type:application/json\n" + "host:" + host + "\n"
-		signedHeaders := "content-type;host"
-		hashedRequestPayload := sha256Hex(payload)
-		canonicalRequest := fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n%s",
-			httpRequestMethod, canonicalURI, canonicalQueryString,
-			canonicalHeaders, signedHeaders, hashedRequestPayload)
-
-		credentialScope := fmt.Sprintf("%s/%s/tc3_request", date, service)
-		hashedCanonicalRequest := sha256Hex(canonicalRequest)
-		stringToSign := fmt.Sprintf("TC3-HMAC-SHA256\n%d\n%s\n%s",
-			timestamp, credentialScope, hashedCanonicalRequest)
-
-		secretDate := hmacSHA256(date, "TC3"+secretKey)
-		secretService := hmacSHA256(service, secretDate)
-		secretSigning := hmacSHA256("tc3_request", secretService)
-		signature := hex.EncodeToString([]byte(hmacSHA256(stringToSign, secretSigning)))
-		authorization := fmt.Sprintf("TC3-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-			secretID, credentialScope, signedHeaders, signature)
-
-		apiURL := "https://" + host
-		req, err := http.NewRequest("POST", apiURL, bytes.NewBufferString(payload))
+		body, statusCode, err := doTencentCloudRequest(client, secretID, secretKey, host, "DescribeDomainNameList", payload)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create request: %w", err)
+			return nil, err
 		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Host", host)
-		req.Header.Set("X-TC-Action", action)
-		req.Header.Set("X-TC-Version", version)
-		req.Header.Set("X-TC-Timestamp", fmt.Sprintf("%d", timestamp))
-		req.Header.Set("Authorization", authorization)
-
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("tencent API request failed: %w", err)
-		}
-		body, readErr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("failed to read tencent response: %w", readErr)
-		}
-		log.Printf("[tencent] offset=%d HTTP %d, body length=%d", offset, resp.StatusCode, len(body))
-		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("tencent API returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 300))
+		log.Printf("[tencent] offset=%d HTTP %d, body length=%d", offset, statusCode, len(body))
+		if statusCode != 200 {
+			return nil, fmt.Errorf("tencent API returned HTTP %d: %s", statusCode, truncate(string(body), 300))
 		}
 
 		domains, pageTotal, err := parseTencentPage(body)
@@ -350,7 +365,7 @@ func cloudflareDo(client *http.Client, email, apiKey, apiURL string) ([]byte, er
 	if err != nil {
 		return nil, fmt.Errorf("cloudflare API request failed: %w", err)
 	}
-	body, readErr := io.ReadAll(resp.Body)
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRegistrarResponseBytes))
 	resp.Body.Close()
 	if readErr != nil {
 		return nil, readErr
@@ -484,7 +499,7 @@ func fetchGoDaddyDomains(registrar models.Registrar) ([]models.Domain, error) {
 		if err != nil {
 			return nil, fmt.Errorf("godaddy API request failed: %w", err)
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRegistrarResponseBytes))
 		resp.Body.Close()
 		if readErr != nil {
 			return nil, readErr
@@ -574,9 +589,9 @@ func fetchNamecheapDomains(registrar models.Registrar) ([]models.Domain, error) 
 		apiURL := "https://api.namecheap.com/xml.response?" + params.Encode()
 		resp, err := client.Get(apiURL)
 		if err != nil {
-			return nil, fmt.Errorf("namecheap API request failed: %w", err)
+			return nil, fmt.Errorf("namecheap API request failed: %w", sanitizeURLError(err))
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRegistrarResponseBytes))
 		resp.Body.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("namecheap failed to read response: %w", readErr)
@@ -603,69 +618,62 @@ func fetchNamecheapDomains(registrar models.Registrar) ([]models.Domain, error) 
 }
 
 func parseNamecheapPage(body []byte) ([]models.Domain, int, error) {
-	bodyStr := string(body)
-
-	if strings.Contains(bodyStr, "Status=\"ERROR\"") || strings.Contains(bodyStr, "<Error>") {
-		msgStart := strings.Index(bodyStr, "<Error>")
-		if msgStart != -1 {
-			msgEnd := strings.Index(bodyStr[msgStart:], "</Error>")
-			if msgEnd != -1 {
-				return nil, 0, fmt.Errorf("namecheap API error: %s", bodyStr[msgStart+7:msgStart+msgEnd])
+	var doc struct {
+		Status string `xml:"Status,attr"`
+		Errors struct {
+			Error []struct {
+				Number  string `xml:"Number,attr"`
+				Message string `xml:",chardata"`
+			} `xml:"Error"`
+		} `xml:"Errors"`
+		CommandResponse struct {
+			Result *struct {
+				TotalDomains int `xml:"TotalDomains,attr"`
+				Domains      []struct {
+					Name      string `xml:"Name,attr"`
+					AutoRenew string `xml:"AutoRenew,attr"`
+					Expires   string `xml:"Expires,attr"`
+				} `xml:"Domain"`
+			} `xml:"DomainGetListResult"`
+			Paging struct {
+				TotalItems int `xml:"TotalItems"`
+			} `xml:"Paging"`
+		} `xml:"CommandResponse"`
+	}
+	if err := xml.Unmarshal(body, &doc); err != nil {
+		return nil, 0, fmt.Errorf("failed to parse namecheap response: %w", err)
+	}
+	if strings.EqualFold(doc.Status, "ERROR") || len(doc.Errors.Error) > 0 {
+		if len(doc.Errors.Error) > 0 {
+			msg := strings.TrimSpace(doc.Errors.Error[0].Message)
+			if msg != "" {
+				return nil, 0, fmt.Errorf("namecheap API error: %s", msg)
 			}
 		}
 		return nil, 0, fmt.Errorf("namecheap API returned an error")
 	}
-
-	// Only look inside the domain result block to avoid matching unrelated
-	// attributes such as UserName.
-	block := extractXMLBlock(bodyStr, "DomainGetListResult")
-	if block == "" {
+	if doc.CommandResponse.Result == nil {
 		return nil, 0, fmt.Errorf("unexpected namecheap response: missing DomainGetListResult")
 	}
 
-	total := 0
-	if paging := extractXMLBlock(bodyStr, "Paging"); paging != "" {
-		if v := extractXMLValue(paging, "TotalItems"); v != "" {
-			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-				total = n
-			}
-		}
-	}
+	total := doc.CommandResponse.Paging.TotalItems
 	if total == 0 {
-		if tagStart := strings.Index(bodyStr, "<DomainGetListResult"); tagStart != -1 {
-			if tagEnd := strings.Index(bodyStr[tagStart:], ">"); tagEnd != -1 {
-				openTag := bodyStr[tagStart : tagStart+tagEnd]
-				if v := extractXMLAttr(openTag, "TotalDomains"); v != "" {
-					if n, err := strconv.Atoi(v); err == nil {
-						total = n
-					}
-				}
-			}
-		}
+		total = doc.CommandResponse.Result.TotalDomains
 	}
 
 	var domains []models.Domain
-	pos := 0
-	for {
-		start := strings.Index(block[pos:], "<Domain")
-		if start == -1 {
-			break
-		}
-		start += pos
-		end := strings.Index(block[start:], ">")
-		if end == -1 {
-			break
-		}
-		tag := block[start : start+end]
-		pos = start + end
-
-		name := extractXMLAttr(tag, "Name")
+	for _, d := range doc.CommandResponse.Result.Domains {
+		name := strings.TrimSpace(d.Name)
 		if name == "" || !strings.Contains(name, ".") {
 			continue
 		}
-		dm := models.Domain{Name: name, Status: "active", AutoRenew: strings.EqualFold(extractXMLAttr(tag, "AutoRenew"), "true")}
-		if exp := extractXMLAttr(tag, "Expires"); exp != "" {
-			if t, err := time.Parse("01/02/2006", exp); err == nil {
+		dm := models.Domain{
+			Name:      name,
+			Status:    "active",
+			AutoRenew: strings.EqualFold(strings.TrimSpace(d.AutoRenew), "true"),
+		}
+		if exp := strings.TrimSpace(d.Expires); exp != "" {
+			if t, err := time.ParseInLocation("01/02/2006", exp, time.Local); err == nil {
 				dm.ExpiryDate = &t
 			}
 		}
@@ -706,7 +714,7 @@ func fetchPorkbunDomains(registrar models.Registrar) ([]models.Domain, error) {
 		if err != nil {
 			return nil, fmt.Errorf("porkbun API request failed: %w", err)
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRegistrarResponseBytes))
 		resp.Body.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("porkbun failed to read response: %w", readErr)
@@ -778,6 +786,8 @@ func fetchHuaweiDomains(registrar models.Registrar) ([]models.Domain, error) {
 	base := strings.TrimRight(strings.TrimSpace(registrar.APIEndpoint), "/")
 	if base == "" {
 		base = "https://domain.myhuaweicloud.com"
+	} else if _, err := ValidatePublicURL(base); err != nil {
+		return nil, fmt.Errorf("invalid huawei API endpoint")
 	}
 	u, err := url.Parse(base)
 	if err != nil {
@@ -785,7 +795,7 @@ func fetchHuaweiDomains(registrar models.Registrar) ([]models.Domain, error) {
 	}
 	host := u.Host
 
-	client := NewRegistrarClient(registrar, 15*time.Second)
+	client := NewSafeRegistrarClient(registrar, 15*time.Second)
 	const limit = 100
 	var all []models.Domain
 	total := 0
@@ -815,16 +825,17 @@ func fetchHuaweiDomains(registrar models.Registrar) ([]models.Domain, error) {
 
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("huawei API request failed: %w", err)
+			return nil, fmt.Errorf("huawei API request failed: %w", sanitizeURLError(err))
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRegistrarResponseBytes))
 		resp.Body.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("huawei failed to read response: %w", readErr)
 		}
 		log.Printf("[huawei] offset=%d HTTP %d, body length=%d", offset, resp.StatusCode, len(body))
 		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("huawei API returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 300))
+			log.Printf("[huawei] unexpected HTTP %d body: %s", resp.StatusCode, truncate(string(body), 300))
+			return nil, fmt.Errorf("huawei API returned HTTP %d", resp.StatusCode)
 		}
 
 		domains, pageTotal, err := parseHuaweiPage(body)
@@ -940,7 +951,7 @@ func fetchRoute53Domains(registrar models.Registrar) ([]models.Domain, error) {
 		if err != nil {
 			return nil, fmt.Errorf("route53 API request failed: %w", err)
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRegistrarResponseBytes))
 		resp.Body.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("route53 failed to read response: %w", readErr)
@@ -1017,6 +1028,7 @@ func percentEncode(s string) string {
 	s = url.QueryEscape(s)
 	s = strings.ReplaceAll(s, "+", "%20")
 	s = strings.ReplaceAll(s, "*", "%2A")
+	s = strings.ReplaceAll(s, "%7E", "~")
 	return s
 }
 
@@ -1039,11 +1051,11 @@ func fetchDynadotDomains(registrar models.Registrar) ([]models.Domain, error) {
 	client := NewRegistrarClient(registrar, 15*time.Second)
 	resp, err := client.Get(apiURL)
 	if err != nil {
-		return nil, fmt.Errorf("dynadot API request failed: %w", err)
+		return nil, fmt.Errorf("dynadot API request failed: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRegistrarResponseBytes))
 	if err != nil {
 		return nil, fmt.Errorf("dynadot failed to read response: %w", err)
 	}
@@ -1135,9 +1147,9 @@ func fetchNameSiloDomains(registrar models.Registrar) ([]models.Domain, error) {
 		apiURL := fmt.Sprintf("https://www.namesilo.com/api/listDomains?version=1&type=xml&key=%s&pageSize=%d&page=%d", url.QueryEscape(apiKey), pageSize, page)
 		resp, err := client.Get(apiURL)
 		if err != nil {
-			return nil, fmt.Errorf("namesilo API request failed: %w", err)
+			return nil, fmt.Errorf("namesilo API request failed: %w", sanitizeURLError(err))
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRegistrarResponseBytes))
 		resp.Body.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("namesilo failed to read response: %w", readErr)
@@ -1201,11 +1213,11 @@ func parseNameSiloPage(body []byte) ([]models.Domain, int, string, string, error
 			continue
 		}
 		dm := models.Domain{Name: name, Status: "active"}
-		if t, err := time.Parse("2006-01-02", strings.TrimSpace(d.Expires)); err == nil {
+		if t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(d.Expires), time.Local); err == nil {
 			dm.ExpiryDate = &t
 		}
-		if t, err := time.Parse("2006-01-02", strings.TrimSpace(d.Created)); err == nil {
-			dm.CreationDate = &t
+		if t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(d.Created), time.Local); err == nil {
+			dm.RegistrationDate = &t
 		}
 		domains = append(domains, dm)
 	}
@@ -1262,21 +1274,4 @@ func extractXMLBlock(xml, tag string) string {
 		return ""
 	}
 	return xml[contentStart : contentStart+endIdx]
-}
-
-// extractXMLAttr returns the value of a quoted attribute (name="value") inside an
-// XML open tag, or an empty string when absent.
-func extractXMLAttr(tag, attr string) string {
-	marker := attr + "="
-	idx := strings.Index(tag, marker)
-	if idx == -1 {
-		return ""
-	}
-	// skip the opening quote, then find the closing quote
-	start := idx + len(marker) + 1
-	end := strings.Index(tag[start:], "\"")
-	if end == -1 {
-		return ""
-	}
-	return strings.TrimSpace(tag[start : start+end])
 }

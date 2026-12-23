@@ -30,13 +30,24 @@ func CalendarBeforeToday(t time.Time) bool {
 
 // parseFirstTime returns the first successfully parsed time using the given
 // layouts (nil when the input is blank or matches none of them).
+// Layouts without an explicit timezone are parsed in time.Local so calendar
+// dates do not shift backward by one day in west-of-UTC timezones.
 func parseFirstTime(s string, layouts ...string) *time.Time {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return nil
 	}
 	for _, layout := range layouts {
-		if t, err := time.Parse(layout, s); err == nil {
+		var (
+			t   time.Time
+			err error
+		)
+		if strings.Contains(layout, "Z") || strings.Contains(layout, "-07") || strings.Contains(layout, "MST") {
+			t, err = time.Parse(layout, s)
+		} else {
+			t, err = time.ParseInLocation(layout, s, time.Local)
+		}
+		if err == nil {
 			return &t
 		}
 	}

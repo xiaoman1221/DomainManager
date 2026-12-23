@@ -9,9 +9,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 type CertimateService struct {
@@ -47,7 +48,7 @@ type CertimateCertRecord struct {
 
 func NewCertimateService(config models.CertimateConfig) *CertimateService {
 	return &CertimateService{
-		BaseURL:  config.URL,
+		BaseURL:  strings.TrimRight(strings.TrimSpace(config.URL), "/"),
 		Username: config.Username,
 		Password: config.Password,
 		Token:    config.Token,
@@ -162,37 +163,23 @@ func (s *CertimateService) ListCertificates(page, perPage int) (*CertimateCertLi
 	return &result, nil
 }
 
-func (s *CertimateService) GetCertificate(certID string) (*CertimateCertRecord, error) {
-	apiURL := fmt.Sprintf("%s/api/collections/certificate/records/%s", s.BaseURL, url.PathEscape(certID))
-
-	body, err := s.getJSON(apiURL)
-	if err != nil {
-		return nil, err
-	}
-
-	var result CertimateCertRecord
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	return &result, nil
-}
-
 func (s *CertimateService) SyncCertificates(userID uint) (int, error) {
 	page := 1
 	perPage := 100
 	total := 0
+	const maxPages = 1000
 
-	for {
+	for page <= maxPages {
 		result, err := s.ListCertificates(page, perPage)
 		if err != nil {
 			return total, err
 		}
 
 		for _, cert := range result.Items {
+			certID := strings.TrimSpace(cert.ID)
 			notBefore := parseCertimateTime(cert.ValidityNotBefore)
 			notAfter := parseCertimateTime(cert.ValidityNotAfter)
-			isExpired := notAfter != nil && notAfter.Before(time.Now())
+			isExpired := notAfter != nil && CalendarBeforeToday(*notAfter)
 			status := "active"
 			if isExpired {
 				status = "expired"
@@ -217,17 +204,22 @@ func (s *CertimateService) SyncCertificates(userID uint) (int, error) {
 			}
 
 			var existing models.Certificate
-			result_db := database.DB.Where("user_id = ? AND certimate_id = ?", userID, cert.ID).First(&existing)
-			if result_db.Error == nil {
+			var lookupErr error
+			if certID != "" {
+				lookupErr = database.DB.Where("user_id = ? AND certimate_id = ?", userID, certID).First(&existing).Error
+			} else {
+				lookupErr = gorm.ErrRecordNotFound
+			}
+			if lookupErr == nil {
 				// Map-based update so zero values (e.g. is_expired=false after
 				// renewal) are written correctly.
 				if err := database.DB.Model(&existing).Updates(values).Error; err != nil {
-					return total, fmt.Errorf("failed to update certificate %s: %w", cert.ID, err)
+					return total, fmt.Errorf("failed to update certificate %s: %w", certID, err)
 				}
-			} else {
+			} else if errors.Is(lookupErr, gorm.ErrRecordNotFound) {
 				dbCert := models.Certificate{
 					UserID:             userID,
-					CertimateID:        cert.ID,
+					CertimateID:        certID,
 					Domain:             domain,
 					Issuer:             cert.IssuerOrg,
 					SerialNumber:       cert.SerialNumber,
@@ -243,13 +235,15 @@ func (s *CertimateService) SyncCertificates(userID uint) (int, error) {
 					Status:             status,
 				}
 				if err := database.DB.Create(&dbCert).Error; err != nil {
-					return total, fmt.Errorf("failed to create certificate %s: %w", cert.ID, err)
+					return total, fmt.Errorf("failed to create certificate %s: %w", certID, err)
 				}
+			} else {
+				return total, fmt.Errorf("failed to query certificate %s: %w", certID, lookupErr)
 			}
 			total++
 		}
 
-		if len(result.Items) < perPage {
+		if len(result.Items) < perPage || (result.TotalItems > 0 && total >= result.TotalItems) {
 			break
 		}
 		page++
@@ -266,10 +260,7 @@ func extractPrimaryDomain(san string) string {
 	// prefixes (e.g. "*.example.com") or "DNS:" labels.
 	for _, d := range splitAndTrim(san, ";") {
 		for _, part := range splitAndTrim(d, ",") {
-			name := strings.ToLower(strings.TrimSpace(part))
-			name = strings.TrimPrefix(name, "*.")
-			name = strings.TrimPrefix(name, "dns:")
-			name = strings.Trim(name, ".")
+			name := normalizeCertName(part)
 			if name != "" && strings.Contains(name, ".") {
 				return name
 			}

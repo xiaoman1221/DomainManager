@@ -132,7 +132,7 @@ export default function MainLayout() {
           </div>
           <Dropdown menu={{ items: userItems, onClick: onUserCommand }} placement="bottomRight">
             <div className="app-user">
-              <AppAvatar email={user?.email} name={user?.nickname || user?.username} size={30} />
+              <AppAvatar email={user?.email} name={user?.nickname || user?.username} avatar={user?.oauth_avatar} size={30} />
               <span className="uname" style={{ fontSize: 13, color: '#1c1917', fontWeight: 500 }}>
                 {user?.nickname || user?.username || '用户'}
               </span>

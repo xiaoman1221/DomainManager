@@ -17,17 +17,20 @@ export default function Dashboard() {
   const [expiring, setExpiring] = useState([])
 
   useEffect(() => {
-    Promise.all([
+    let cancelled = false
+    Promise.allSettled([
       getDomainStats(),
       getDomains({ page: 1, page_size: 8 }),
       getDomains({ status: 'expiring_30', page: 1, page_size: 5 }),
-    ])
-      .then(([s, r, e]) => {
-        setStats(s)
-        setRecent(r.data || [])
-        setExpiring(e.data || [])
-      })
-      .catch(() => {})
+    ]).then(([s, r, e]) => {
+      if (cancelled) return
+      if (s.status === 'fulfilled' && s.value) setStats(s.value)
+      if (r.status === 'fulfilled') setRecent(r.value?.data || [])
+      if (e.status === 'fulfilled') setExpiring(e.value?.data || [])
+    })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   const greeting = useMemo(() => {
@@ -40,7 +43,7 @@ export default function Dashboard() {
   const today = dayjs().format('YYYY年M月D日 dddd')
 
   const columns = [
-    { title: '域名', dataIndex: 'name', key: 'name', className: 'tbl-first', render: (v, r) => <span className="domain-link" onClick={() => navigate('/domains')}>{v}</span> },
+    { title: '域名', dataIndex: 'name', key: 'name', className: 'tbl-first', render: (v) => <span className="domain-link" onClick={() => navigate('/domains')}>{v}</span> },
     { title: '注册商', dataIndex: 'registrar', key: 'registrar', render: (v) => v || <span className="faint">-</span>, width: 130, responsive: ['md'] },
     {
       title: '到期时间',

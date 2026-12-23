@@ -55,7 +55,6 @@ func Setup() *gin.Engine {
 			// Third-party account binding (profile page)
 			auth.GET("/oauth/bindings", middleware.AuthRequired(), handlers.OauthGoBindings)
 			auth.POST("/oauth/bind", middleware.AuthRequired(), handlers.OauthGoBindStart)
-			auth.GET("/oauth/bind/callback/:token", handlers.OauthGoBindCallback)
 			auth.DELETE("/oauth/bind/:provider", middleware.AuthRequired(), handlers.OauthGoUnbind)
 		}
 
@@ -145,6 +144,7 @@ func Setup() *gin.Engine {
 			settings.GET("", middleware.AdminRequired(), handlers.GetSystemSettings)
 			settings.PUT("", middleware.AdminRequired(), handlers.UpdateSystemSettings)
 			settings.GET("/info", middleware.AdminRequired(), handlers.GetSystemInfo)
+			settings.GET("/oauth/providers", middleware.AdminRequired(), handlers.AdminOauthProviders)
 			settings.PUT("/profile", handlers.UpdateUserProfile)
 			settings.PUT("/password", handlers.ChangePassword)
 			settings.GET("/users", middleware.AdminRequired(), handlers.ListAllUsers)

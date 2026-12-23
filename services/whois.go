@@ -64,21 +64,31 @@ type whoisAPIResponse struct {
 // (whitespace, control characters, path or query metacharacters).
 func ValidateDomainName(name string) (string, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
+	name = strings.TrimSuffix(name, ".")
 	if name == "" {
 		return "", fmt.Errorf("domain cannot be empty")
 	}
 	if len(name) > 253 {
 		return "", fmt.Errorf("domain name too long")
 	}
-	if !strings.Contains(name, ".") {
+	labels := strings.Split(name, ".")
+	if len(labels) < 2 {
 		return "", fmt.Errorf("invalid domain name %q", name)
 	}
-	for _, r := range name {
-		switch {
-		case r <= ' ', r == 0x7f: // control characters and whitespace
-			return "", fmt.Errorf("invalid character in domain name %q", name)
-		case strings.ContainsRune(`/\@?#%:[]<>"'`, r):
-			return "", fmt.Errorf("invalid character %q in domain name", r)
+	for _, label := range labels {
+		if label == "" || len(label) > 63 {
+			return "", fmt.Errorf("invalid domain name %q", name)
+		}
+		if strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return "", fmt.Errorf("invalid domain name %q", name)
+		}
+		for _, r := range label {
+			switch {
+			case r <= ' ', r == 0x7f: // control characters and whitespace
+				return "", fmt.Errorf("invalid character in domain name %q", name)
+			case strings.ContainsRune(`/\@?#%:[]<>"'`, r):
+				return "", fmt.Errorf("invalid character %q in domain name", r)
+			}
 		}
 	}
 	return name, nil
@@ -90,7 +100,7 @@ func QueryWhois(domain string) (*WhoisInfo, error) {
 		return nil, err
 	}
 
-	apiBase := config.AppConfig.WhoisAPIURL
+	apiBase := config.Snapshot().WhoisAPIURL
 	if apiBase == "" {
 		apiBase = "https://who.zmh.me"
 	}
@@ -105,7 +115,7 @@ func QueryWhois(domain string) (*WhoisInfo, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read WHOIS response: %w", err)
 	}

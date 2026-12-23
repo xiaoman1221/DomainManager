@@ -53,15 +53,7 @@ func digitalPlatErrMessage(body []byte) string {
 	return "check the API key"
 }
 
-// digitalPlatClient builds an HTTP client for DigitalPlat endpoints. When
-// useProxy is true the system proxy (PROXY_URL) is used for the request.
-func digitalPlatClient(useProxy bool) *http.Client {
-	if useProxy {
-		return NewRegistrarClient(models.Registrar{UseProxy: true}, 20*time.Second)
-	}
-	return &http.Client{Timeout: 20 * time.Second}
-}
-
+// fetchDigitalPlatDomains fetches the user's DigitalPlat domains.
 func digitalPlatBrowserHeaders(req *http.Request) {
 	req.Header.Set("User-Agent", digitalPlatUserAgent)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
@@ -83,13 +75,16 @@ func fetchDigitalPlatDomains(registrar models.Registrar) ([]models.Domain, error
 	base := strings.TrimSpace(registrar.APIEndpoint)
 	if base == "" {
 		base = digitalPlatAPIDefault
+	} else if _, err := ValidatePublicURL(base); err != nil {
+		return nil, fmt.Errorf("invalid digitalplat API endpoint")
 	}
 	base = strings.TrimRight(base, "/")
 
+	client := NewSafeRegistrarClient(registrar, 20*time.Second)
 	var domains []models.Domain
 	for page := 1; page <= digitalPlatMaxPages; page++ {
 		apiURL := fmt.Sprintf("%s/domains?page=%d&per_page=%d", base, page, digitalPlatPageSize)
-		items, totalPages, err := digitalPlatFetchPage(apiURL, token, registrar.UseProxy)
+		items, totalPages, err := digitalPlatFetchPage(client, apiURL, token)
 		if err != nil {
 			return nil, err
 		}
@@ -114,7 +109,7 @@ func fetchDigitalPlatDomains(registrar models.Registrar) ([]models.Domain, error
 	return domains, nil
 }
 
-func digitalPlatFetchPage(apiURL, token string, useProxy bool) ([]interface{}, int, error) {
+func digitalPlatFetchPage(client *http.Client, apiURL, token string) ([]interface{}, int, error) {
 	req, err := http.NewRequest("GET", apiURL, nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to create digitalplat request: %w", err)
@@ -122,14 +117,13 @@ func digitalPlatFetchPage(apiURL, token string, useProxy bool) ([]interface{}, i
 	req.Header.Set("Authorization", "Bearer "+token)
 	digitalPlatBrowserHeaders(req)
 
-	client := digitalPlatClient(useProxy)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("digitalplat API request failed: %w", err)
+		return nil, 0, fmt.Errorf("digitalplat API request failed: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, 0, fmt.Errorf("digitalplat failed to read response: %w", err)
 	}
@@ -146,7 +140,8 @@ func digitalPlatFetchPage(apiURL, token string, useProxy bool) ([]interface{}, i
 		return nil, 0, fmt.Errorf("digitalplat API returned HTTP 403 (forbidden): %s", digitalPlatErrMessage(body))
 	}
 	if resp.StatusCode != 200 {
-		return nil, 0, fmt.Errorf("digitalplat API returned HTTP %d: %s", resp.StatusCode, truncate(string(body), 300))
+		log.Printf("[digitalplat] unexpected HTTP %d body: %s", resp.StatusCode, truncate(string(body), 300))
+		return nil, 0, fmt.Errorf("digitalplat API returned HTTP %d", resp.StatusCode)
 	}
 
 	var payload struct {
@@ -266,7 +261,7 @@ func QueryDigitalPlatWhois(domain string) (*WhoisInfo, error) {
 		return nil, err
 	}
 
-	base := config.AppConfig.DigitalPlatRDAPURL
+	base := config.Snapshot().DigitalPlatRDAPURL
 	if base == "" {
 		base = "https://rdap.digitalplat.org"
 	}
@@ -281,14 +276,14 @@ func QueryDigitalPlatWhois(domain string) (*WhoisInfo, error) {
 	digitalPlatBrowserHeaders(req)
 	req.Header.Set("Accept", "application/rdap+json, application/json, text/plain, */*")
 
-	client := digitalPlatClient(true)
+	client := NewRegistrarClient(models.Registrar{UseProxy: true}, 20*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("DigitalPlat RDAP request failed: %w", err)
+		return nil, fmt.Errorf("DigitalPlat RDAP request failed: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read DigitalPlat RDAP response: %w", err)
 	}

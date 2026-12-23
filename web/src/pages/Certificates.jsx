@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
-import { Table, Button, Modal, Form, Input, Select, Tag, Descriptions, Popconfirm, Empty, Statistic, Alert } from 'antd'
+import { useEffect, useRef, useState } from 'react'
+import { Table, Button, Modal, Form, Input, Select, DatePicker, Tag, Descriptions, Popconfirm, Empty, Statistic, Alert } from 'antd'
 import { PlusOutlined, SettingOutlined, SyncOutlined, DeleteOutlined, EyeOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import dayjs from 'dayjs'
 import * as api from '../api/certificate'
 import { useAuth } from '../context/AuthContext'
 import { notify } from '../utils/toast'
@@ -32,14 +33,19 @@ export default function Certificates() {
   const [savingConfig, setSavingConfig] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [maintaining, setMaintaining] = useState(false)
+  const fetchSeq = useRef(0)
 
   const fetchCerts = async () => {
+    const seq = ++fetchSeq.current
     setLoading(true)
     try {
       const res = await api.getCertificates({ keyword, status: statusFilter })
+      if (seq !== fetchSeq.current) return
       setCerts(res.data || [])
+    } catch {
+      /* interceptor */
     } finally {
-      setLoading(false)
+      if (seq === fetchSeq.current) setLoading(false)
     }
   }
 
@@ -61,9 +67,9 @@ export default function Certificates() {
       form.setFieldsValue({
         domain: row.domain,
         issuer: row.issuer || '',
-        key_algorithm: row.key_algorithm || '',
-        not_before: row.not_before || '',
-        not_after: row.not_after || '',
+        key_algorithm: row.key_algorithm || undefined,
+        not_before: row.not_before ? dayjs(row.not_before) : null,
+        not_after: row.not_after ? dayjs(row.not_after) : null,
         subject_alt_names: row.subject_alt_names || '',
         source: row.source || 'certimate',
         note: row.note || '',
@@ -76,13 +82,20 @@ export default function Certificates() {
   }
 
   const handleSave = async () => {
-    const values = await form.validateFields()
+    let values
+    try {
+      values = await form.validateFields()
+    } catch {
+      return
+    }
     setSubmitLoading(true)
     try {
       const payload = {
         ...values,
-        not_before: values.not_before ? values.not_before.split('T')[0] : '',
-        not_after: values.not_after ? values.not_after.split('T')[0] : '',
+        issuer: values.issuer || '',
+        key_algorithm: values.key_algorithm || '',
+        not_before: values.not_before ? values.not_before.format('YYYY-MM-DD') : '',
+        not_after: values.not_after ? values.not_after.format('YYYY-MM-DD') : '',
       }
       if (editing) {
         await api.updateCertificate(editing.id, payload)
@@ -102,10 +115,14 @@ export default function Certificates() {
   }
 
   const handleDelete = async (id) => {
-    await api.deleteCertificate(id)
-    notify('success', '证书已删除')
-    fetchCerts()
-    fetchStats()
+    try {
+      await api.deleteCertificate(id)
+      notify('success', '证书已删除')
+      fetchCerts()
+      fetchStats()
+    } catch {
+      /* interceptor */
+    }
   }
 
   const handleMaintain = async () => {
@@ -139,7 +156,12 @@ export default function Certificates() {
   }
 
   const handleSaveConfig = async () => {
-    const values = await configForm.validateFields()
+    let values
+    try {
+      values = await configForm.validateFields()
+    } catch {
+      return
+    }
     setSavingConfig(true)
     try {
       await api.saveCertimateConfig(values)
@@ -162,10 +184,17 @@ export default function Certificates() {
     setConfigOpen(true)
   }
 
-  const expiryClass = (row) => {
-    if (!row.not_after || row.status === 'expired') return { color: '#dc2626', fontWeight: 600 }
+  const isCertExpired = (row) => {
+    if (!row) return false
+    if (row.status === 'expired') return true
     const days = calcDays(row.not_after)
-    if (days < 30) return { color: '#d97706', fontWeight: 600 }
+    return days !== null && days < 0
+  }
+
+  const expiryClass = (row) => {
+    if (!row.not_after || isCertExpired(row)) return { color: '#dc2626', fontWeight: 600 }
+    const days = calcDays(row.not_after)
+    if (days !== null && days < 30) return { color: '#d97706', fontWeight: 600 }
     return undefined
   }
 
@@ -176,7 +205,16 @@ export default function Certificates() {
     { title: '生效时间', dataIndex: 'not_before', key: 'not_before', width: 115, responsive: ['md'], render: fmtDate },
     { title: '到期时间', dataIndex: 'not_after', key: 'not_after', width: 115, render: (v, r) => <span style={expiryClass(r)}>{fmtDate(v)}</span> },
     { title: '匹配域名', dataIndex: 'matched_domain_name', key: 'matched_domain_name', width: 160, render: (v) => v || <span className="faint">未匹配</span> },
-    { title: '状态', dataIndex: 'status', key: 'status', width: 90, render: (v) => <Tag color={v === 'active' ? 'success' : 'error'} style={{ borderRadius: 4 }}>{v === 'active' ? '正常' : '已过期'}</Tag> },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      key: 'status',
+      width: 90,
+      render: (_, r) => {
+        const expired = isCertExpired(r)
+        return <Tag color={expired ? 'error' : 'success'} style={{ borderRadius: 4 }}>{expired ? '已过期' : '正常'}</Tag>
+      },
+    },
     { title: '来源', dataIndex: 'source', key: 'source', width: 100, responsive: ['md'], render: (v) => <Tag color={v === 'certimate' ? 'blue' : 'default'} style={{ borderRadius: 4 }}>{v === 'certimate' ? 'Certimate' : v || '手动'}</Tag> },
     {
       title: '操作',
@@ -225,10 +263,10 @@ export default function Certificates() {
       {stats && (
         <div className="panel mb-16">
           <div className="stats-grid-4">
-            <div style={{ padding: '18px 24px', borderRight: '1px solid var(--border)' }}><Statistic title="证书总数" value={stats.total} /></div>
-            <div style={{ padding: '18px 24px', borderRight: '1px solid var(--border)' }}><Statistic title="正常" value={stats.active} valueStyle={{ color: '#16a34a' }} /></div>
-            <div style={{ padding: '18px 24px', borderRight: '1px solid var(--border)' }}><Statistic title="已过期" value={stats.expired} valueStyle={{ color: '#dc2626' }} /></div>
-            <div style={{ padding: '18px 24px' }}><Statistic title="即将到期" value={stats.expiring_soon} valueStyle={{ color: '#d97706' }} /></div>
+            <div className="stat-cell"><Statistic title="证书总数" value={stats.total} /></div>
+            <div className="stat-cell"><Statistic title="正常" value={stats.active} valueStyle={{ color: '#16a34a' }} /></div>
+            <div className="stat-cell"><Statistic title="已过期" value={stats.expired} valueStyle={{ color: '#dc2626' }} /></div>
+            <div className="stat-cell"><Statistic title="即将到期" value={stats.expiring_soon} valueStyle={{ color: '#d97706' }} /></div>
           </div>
         </div>
       )}
@@ -245,12 +283,12 @@ export default function Certificates() {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
             <Form.Item name="issuer" label="颁发者"><Input placeholder="Let's Encrypt" /></Form.Item>
             <Form.Item name="key_algorithm" label="密钥算法">
-              <Select options={[{ value: 'RSA 2048', label: 'RSA 2048' }, { value: 'RSA 4096', label: 'RSA 4096' }, { value: 'ECC P-256', label: 'ECC P-256' }, { value: 'ECC P-384', label: 'ECC P-384' }]} placeholder="选择算法" />
+              <Select allowClear options={[{ value: 'RSA 2048', label: 'RSA 2048' }, { value: 'RSA 4096', label: 'RSA 4096' }, { value: 'ECC P-256', label: 'ECC P-256' }, { value: 'ECC P-384', label: 'ECC P-384' }]} placeholder="选择算法" />
             </Form.Item>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-            <Form.Item name="not_before" label="生效时间"><Input placeholder="YYYY-MM-DD" /></Form.Item>
-            <Form.Item name="not_after" label="到期时间"><Input placeholder="YYYY-MM-DD" /></Form.Item>
+            <Form.Item name="not_before" label="生效时间"><DatePicker style={{ width: '100%' }} placeholder="选择生效日期" /></Form.Item>
+            <Form.Item name="not_after" label="到期时间"><DatePicker style={{ width: '100%' }} placeholder="选择到期日期" /></Form.Item>
           </div>
           <Form.Item name="subject_alt_names" label="Subject Alt Names"><Input.TextArea rows={2} placeholder="example.com,www.example.com" /></Form.Item>
           <Form.Item name="source" label="来源">
@@ -279,7 +317,7 @@ export default function Certificates() {
             <Descriptions.Item label="密钥算法">{detail.key_algorithm || '-'}</Descriptions.Item>
             <Descriptions.Item label="签名算法">{detail.signature_algorithm || '-'}</Descriptions.Item>
             <Descriptions.Item label="匹配域名">{detail.matched_domain_name || '未匹配'}</Descriptions.Item>
-            <Descriptions.Item label="状态"><Tag color={detail.status === 'active' ? 'success' : 'error'}>{detail.status === 'active' ? '正常' : '已过期'}</Tag></Descriptions.Item>
+            <Descriptions.Item label="状态"><Tag color={isCertExpired(detail) ? 'error' : 'success'}>{isCertExpired(detail) ? '已过期' : '正常'}</Tag></Descriptions.Item>
             <Descriptions.Item label="来源">{detail.source || '-'}</Descriptions.Item>
             <Descriptions.Item label="备注">{detail.note || '-'}</Descriptions.Item>
           </Descriptions>

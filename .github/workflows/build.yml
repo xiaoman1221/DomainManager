@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
 
 env:
-  GO_VERSION: '1.26'
-  NODE_VERSION: '20'
+  GO_VERSION: '1.27'
+  NODE_VERSION: '22'
 
 jobs:
   # Resolve the release version (vX.Y.Z). It is taken from a git tag
@@ -38,8 +38,36 @@ jobs:
           fi
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
 
+  frontend:
+    name: build frontend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Upload frontend dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: web/dist
+          if-no-files-found: error
+
   binaries:
     name: binary (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: frontend
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -64,18 +92,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Build frontend
-        working-directory: web
-        run: |
-          npm ci
-          npm run build
+          name: frontend-dist
+          path: web/dist
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -171,7 +192,7 @@ jobs:
   # resolved by the version job is required; without one this job is skipped.
   release:
     name: release ${{ needs.version.outputs.version }}
-    if: needs.version.outputs.version != '' && github.event_name != 'pull_request' && github.ref_type == 'branch'
+    if: needs.version.outputs.version != '' && github.event_name != 'pull_request'
     needs: [version, binaries]
     runs-on: ubuntu-latest
     permissions:
@@ -180,6 +201,7 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: domain-manager-*
           path: artifacts
 
       - name: Create GitHub Release

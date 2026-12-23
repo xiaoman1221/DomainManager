@@ -4,8 +4,10 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,6 +49,12 @@ func CreateRegistrar(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+	if strings.TrimSpace(req.APIEndpoint) != "" {
+		if _, err := services.ValidatePublicURL(req.APIEndpoint); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid api_endpoint: must be a public http(s) URL"})
+			return
+		}
 	}
 
 	registrar := models.Registrar{
@@ -99,6 +107,12 @@ func UpdateRegistrar(c *gin.Context) {
 		updates["type"] = req.Type
 	}
 	if req.APIEndpoint != nil {
+		if strings.TrimSpace(*req.APIEndpoint) != "" {
+			if _, err := services.ValidatePublicURL(*req.APIEndpoint); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid api_endpoint: must be a public http(s) URL"})
+				return
+			}
+		}
 		updates["api_endpoint"] = *req.APIEndpoint
 	}
 	if req.APIKey != nil {
@@ -124,6 +138,10 @@ func UpdateRegistrar(c *gin.Context) {
 	}
 
 	if err := database.DB.Model(&registrar).Updates(updates).Error; err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			c.JSON(http.StatusConflict, gin.H{"error": "registrar name already exists"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update registrar"})
 		return
 	}
@@ -161,21 +179,25 @@ const (
 // otherwise refreshes WHOIS/ICP on the existing row. The registrar name always
 // comes from the caller's registrar record.
 func importOrRefreshDomain(userID uint, registrar models.Registrar, candidate models.Domain) importOutcome {
-	candidate.Name = strings.TrimSpace(candidate.Name)
-	if candidate.Name == "" || !strings.Contains(candidate.Name, ".") {
+	normalized, err := services.ValidateDomainName(candidate.Name)
+	if err != nil {
 		return importSkipped
 	}
+	candidate.Name = normalized
 
 	var existing models.Domain
-	err := database.DB.Where("name = ? AND user_id = ?", candidate.Name, userID).First(&existing).Error
+	err = database.DB.Where("name = ? AND user_id = ?", candidate.Name, userID).First(&existing).Error
 	if err == nil {
 		log.Printf("domain %s already exists, refreshing WHOIS/ICP", candidate.Name)
 		whoisErr := refreshWhoisForDomain(&existing)
-		refreshICPForDomain(&existing)
+		icpErr := refreshICPForDomain(&existing)
 		existing.Registrar = registrar.Name
+		now := time.Now()
 		if whoisErr == nil {
-			now := time.Now()
 			existing.WhoisUpdatedAt = &now
+		}
+		if icpErr == nil {
+			existing.ICPUpdatedAt = &now
 		}
 		if err := database.DB.Save(&existing).Error; err != nil {
 			log.Printf("failed to save refreshed domain %s: %v", candidate.Name, err)
@@ -300,18 +322,20 @@ func ExportRegistrars(c *gin.Context) {
 	c.Writer.Write([]byte{0xEF, 0xBB, 0xBF})
 
 	w := csv.NewWriter(c.Writer)
-	w.Write([]string{"名称", "类型", "API端点", "APIKey", "APISecret", "额外参数", "启用", "自动同步"})
+	w.Write([]string{"名称", "类型", "API端点", "APIKey", "APISecret", "额外参数", "ClientIP", "启用", "自动同步", "使用代理"})
 
 	for _, r := range registrars {
 		w.Write([]string{
-			r.Name,
-			r.Type,
-			r.APIEndpoint,
-			r.APIKey,
-			r.APISecret,
-			r.APIExtra,
-			boolStr(r.Enabled),
-			boolStr(r.SyncEnabled),
+			sanitizeCSVCell(r.Name),
+			sanitizeCSVCell(r.Type),
+			sanitizeCSVCell(r.APIEndpoint),
+			sanitizeCSVCell(r.APIKey),
+			sanitizeCSVCell(r.APISecret),
+			sanitizeCSVCell(r.APIExtra),
+			sanitizeCSVCell(r.ClientIP),
+			strconv.FormatBool(r.Enabled),
+			strconv.FormatBool(r.SyncEnabled),
+			strconv.FormatBool(r.UseProxy),
 		})
 	}
 	w.Flush()
@@ -327,7 +351,7 @@ func ImportRegistrarsCSV(c *gin.Context) {
 	}
 	defer file.Close()
 
-	reader := csv.NewReader(file)
+	reader := csv.NewReader(io.LimitReader(file, maxCSVUploadBytes))
 	records, err := reader.ReadAll()
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to parse CSV: " + err.Error()})
@@ -336,6 +360,10 @@ func ImportRegistrarsCSV(c *gin.Context) {
 
 	if len(records) < 2 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "CSV file is empty or has no data rows"})
+		return
+	}
+	if len(records)-1 > maxCSVRows {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("CSV row count exceeds limit (%d)", maxCSVRows)})
 		return
 	}
 
@@ -350,12 +378,20 @@ func ImportRegistrarsCSV(c *gin.Context) {
 			skipped++
 			continue
 		}
+		endpoint := getCol(row, "API端点")
+		if endpoint != "" {
+			if _, err := services.ValidatePublicURL(endpoint); err != nil {
+				skipped++
+				continue
+			}
+		}
 
 		var existing models.Registrar
-		if result := database.DB.Where("name = ? AND user_id = ?", name, userID).First(&existing); result.Error == nil {
+		result := database.DB.Where("name = ? AND user_id = ?", name, userID).First(&existing)
+		if result.Error == nil {
 			existing.Type = regType
-			if v := getCol(row, "API端点"); v != "" {
-				existing.APIEndpoint = v
+			if endpoint != "" {
+				existing.APIEndpoint = endpoint
 			}
 			if v := getCol(row, "APIKey"); v != "" {
 				existing.APIKey = v
@@ -366,11 +402,17 @@ func ImportRegistrarsCSV(c *gin.Context) {
 			if v := getCol(row, "额外参数"); v != "" {
 				existing.APIExtra = v
 			}
+			if v := getCol(row, "ClientIP"); v != "" {
+				existing.ClientIP = v
+			}
 			if v := getCol(row, "启用"); v != "" {
 				existing.Enabled = v == "true" || v == "TRUE" || v == "1"
 			}
 			if v := getCol(row, "自动同步"); v != "" {
 				existing.SyncEnabled = v == "true" || v == "TRUE" || v == "1"
+			}
+			if v := getCol(row, "使用代理"); v != "" {
+				existing.UseProxy = v == "true" || v == "TRUE" || v == "1"
 			}
 			if err := database.DB.Save(&existing).Error; err != nil {
 				log.Printf("failed to update registrar %s: %v", name, err)
@@ -378,19 +420,26 @@ func ImportRegistrarsCSV(c *gin.Context) {
 				continue
 			}
 			updated++
+		} else if !errors.Is(result.Error, gorm.ErrRecordNotFound) {
+			log.Printf("failed to query registrar %s: %v", name, result.Error)
+			skipped++
+			continue
 		} else {
 			newReg := models.Registrar{
 				UserID:      userID,
 				Name:        name,
 				Type:        regType,
-				APIEndpoint: getCol(row, "API端点"),
+				APIEndpoint: endpoint,
 				APIKey:      getCol(row, "APIKey"),
 				APISecret:   getCol(row, "APISecret"),
 				APIExtra:    getCol(row, "额外参数"),
+				ClientIP:    getCol(row, "ClientIP"),
 				Enabled:     getCol(row, "启用") == "true" || getCol(row, "启用") == "TRUE" || getCol(row, "启用") == "1",
 				SyncEnabled: getCol(row, "自动同步") == "true" || getCol(row, "自动同步") == "TRUE" || getCol(row, "自动同步") == "1",
+				UseProxy:    getCol(row, "使用代理") == "true" || getCol(row, "使用代理") == "TRUE" || getCol(row, "使用代理") == "1",
 			}
-			if err := database.DB.Create(&newReg).Error; err != nil {
+			// Select bool columns explicitly so Enabled: false is stored instead of GORM's default:true.
+			if err := database.DB.Select("UserID", "Name", "Type", "APIEndpoint", "APIKey", "APISecret", "APIExtra", "ClientIP", "Enabled", "SyncEnabled", "UseProxy").Create(&newReg).Error; err != nil {
 				log.Printf("failed to create registrar %s: %v", name, err)
 				skipped++
 				continue
@@ -405,11 +454,4 @@ func ImportRegistrarsCSV(c *gin.Context) {
 		"skipped": skipped,
 		"message": fmt.Sprintf("导入完成: 新建 %d, 更新 %d, 跳过 %d", created, updated, skipped),
 	})
-}
-
-func boolStr(b bool) string {
-	if b {
-		return "true"
-	}
-	return "false"
 }

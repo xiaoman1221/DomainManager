@@ -10,18 +10,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const maxScheduledIntervalMinutes = 366 * 24 * 60
-
-func clampInterval(minutes int) int {
-	if minutes <= 0 {
-		return models.ScheduledTaskIntervalDefault
-	}
-	if minutes > maxScheduledIntervalMinutes {
-		return maxScheduledIntervalMinutes
-	}
-	return minutes
-}
-
 // ListScheduledTasks returns the current user's scheduled tasks.
 // GET /api/notifications/schedules
 func ListScheduledTasks(c *gin.Context) {
@@ -53,7 +41,7 @@ func CreateScheduledTask(c *gin.Context) {
 		return
 	}
 
-	interval := clampInterval(req.IntervalMinutes)
+	interval := services.ClampScheduledInterval(req.IntervalMinutes)
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -70,7 +58,8 @@ func CreateScheduledTask(c *gin.Context) {
 		Enabled:         enabled,
 		IntervalMinutes: interval,
 	}
-	if err := database.DB.Create(&task).Error; err != nil {
+	// Select Enabled explicitly so false is persisted instead of GORM's default:true.
+	if err := database.DB.Select("UserID", "Type", "Name", "Enabled", "IntervalMinutes").Create(&task).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create scheduled task"})
 		return
 	}
@@ -103,7 +92,7 @@ func UpdateScheduledTask(c *gin.Context) {
 		task.Enabled = *req.Enabled
 	}
 	if req.IntervalMinutes > 0 {
-		task.IntervalMinutes = clampInterval(req.IntervalMinutes)
+		task.IntervalMinutes = services.ClampScheduledInterval(req.IntervalMinutes)
 	}
 
 	if err := database.DB.Save(&task).Error; err != nil {
@@ -120,8 +109,13 @@ func DeleteScheduledTask(c *gin.Context) {
 	userID := c.MustGet("user_id").(uint)
 	id := c.Param("id")
 
-	if err := database.DB.Where("id = ? AND user_id = ?", id, userID).Delete(&models.ScheduledTask{}).Error; err != nil {
+	res := database.DB.Where("id = ? AND user_id = ?", id, userID).Delete(&models.ScheduledTask{})
+	if res.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete scheduled task"})
+		return
+	}
+	if res.RowsAffected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "scheduled task not found"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "deleted"})

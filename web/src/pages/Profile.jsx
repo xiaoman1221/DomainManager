@@ -97,7 +97,12 @@ export default function Profile() {
   const bindableProviders = providers.filter((p) => !bindings.some((b) => b.provider === p.name))
 
   const handleSaveProfile = async () => {
-    const values = await profileForm.validateFields()
+    let values
+    try {
+      values = await profileForm.validateFields()
+    } catch {
+      return
+    }
     setSavingProfile(true)
     try {
       await api.updateUserProfile(values)
@@ -111,7 +116,12 @@ export default function Profile() {
   }
 
   const handleChangePwd = async () => {
-    const values = await pwdForm.validateFields()
+    let values
+    try {
+      values = await pwdForm.validateFields()
+    } catch {
+      return
+    }
     setSavingPwd(true)
     try {
       const res = await api.changePassword({ old_password: values.old_password, new_password: values.new_password })

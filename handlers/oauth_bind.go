@@ -1,13 +1,9 @@
 package handlers
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
-	"time"
 
 	"DomainManager/database"
 	"DomainManager/models"
@@ -18,59 +14,9 @@ import (
 )
 
 // ---------- third-party account binding ----------
-// A logged-in user can bind OauthGo identities to their local account from the
-// profile page. The binding callback is reached through a one-time token placed
-// in the redirect path, because OauthGo only echoes type + code on the callback.
-
-type oauthBindPending struct {
-	userID  uint
-	expires time.Time
-}
-
-var oauthBindStore = struct {
-	sync.Mutex
-	m map[string]oauthBindPending
-}{m: make(map[string]oauthBindPending)}
-
-const oauthBindTTL = 10 * time.Minute
-
-func issueOauthBindToken(userID uint) string {
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
-		return ""
-	}
-	token := hex.EncodeToString(buf)
-
-	oauthBindStore.Lock()
-	oauthBindStore.m[token] = oauthBindPending{userID: userID, expires: time.Now().Add(oauthBindTTL)}
-	oauthBindStore.Unlock()
-	return token
-}
-
-func redeemOauthBindToken(token string) (uint, bool) {
-	oauthBindStore.Lock()
-	defer oauthBindStore.Unlock()
-
-	p, ok := oauthBindStore.m[token]
-	if !ok || time.Now().After(p.expires) {
-		delete(oauthBindStore.m, token)
-		return 0, false
-	}
-	delete(oauthBindStore.m, token)
-	return p.userID, true
-}
-
-func cleanupOauthBindings() {
-	oauthBindStore.Lock()
-	defer oauthBindStore.Unlock()
-
-	now := time.Now()
-	for k, p := range oauthBindStore.m {
-		if now.After(p.expires) {
-			delete(oauthBindStore.m, k)
-		}
-	}
-}
+// A logged-in user can bind OauthGo/Rainbow identities to their local account
+// from the profile page. Binding uses the same state cookie/store and callback
+// route as login (/api/auth/oauth/callback), distinguished by purpose="bind".
 
 // OauthGoBindings lists the current user's third-party bindings.
 // GET /api/auth/oauth/bindings (auth)
@@ -88,8 +34,7 @@ func OauthGoBindings(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": bindings})
 }
 
-// OauthGoBindStart starts a third-party binding and returns the authorization
-// URL. The callback embeds a one-time token that maps back to the logged-in user.
+// OauthGoBindStart starts a third-party binding and returns the authorization URL.
 // POST /api/auth/oauth/bind (auth) {"type": "qq"}
 func OauthGoBindStart(c *gin.Context) {
 	userID := c.MustGet("user_id").(uint)
@@ -114,7 +59,7 @@ func OauthGoBindStart(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请先在系统设置中填写完整的回调地址"})
 		return
 	}
-	state := issueOauthState("bind", userID)
+	state := issueOauthState("bind", req.Type, userID)
 	if state == "" {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start binding"})
 		return
@@ -128,29 +73,6 @@ func OauthGoBindStart(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"url": loginURL, "type": req.Type})
-}
-
-// OauthGoBindCallback is the redirect target for binding. It associates the
-// authorized OauthGo identity with the pending user and redirects back to the
-// profile page with ?oauth_bind=success|duplicate|error.
-// GET /api/auth/oauth/bind/callback/:token?type=qq&code=xxxx
-func OauthGoBindCallback(c *gin.Context) {
-	cleanupOauthBindings()
-
-	token := c.Param("token")
-	loginType := c.Query("type")
-	code := c.Query("code")
-
-	redirect := func(status string) {
-		c.Redirect(http.StatusFound, "/profile?oauth_bind="+status)
-	}
-
-	userID, ok := redeemOauthBindToken(token)
-	if !ok {
-		redirect("error")
-		return
-	}
-	finishOauthBind(c, userID, loginType, code)
 }
 
 func finishOauthBind(c *gin.Context, userID uint, loginType, code string) {
@@ -179,10 +101,17 @@ func finishOauthBind(c *gin.Context, userID uint, loginType, code string) {
 	if err := database.DB.Where("provider = ? AND openid = ?", info.Type, info.OpenID).First(&existing).Error; err == nil {
 		if existing.UserID != userID {
 			var owner models.User
-			if database.DB.First(&owner, existing.UserID).Error != nil {
-				database.DB.Delete(&existing)
-			} else {
+			ownerErr := database.DB.First(&owner, existing.UserID).Error
+			if ownerErr == nil {
 				redirect("duplicate")
+				return
+			}
+			if !errors.Is(ownerErr, gorm.ErrRecordNotFound) {
+				redirect("error")
+				return
+			}
+			if delErr := database.DB.Delete(&existing).Error; delErr != nil {
+				redirect("error")
 				return
 			}
 		}
@@ -224,9 +153,11 @@ func OauthGoUnbind(c *gin.Context) {
 		return
 	}
 
-	// Clear the legacy user columns if they point at the removed binding.
+	// Clear the legacy user columns only if they point at this exact binding.
 	var user models.User
-	if err := database.DB.First(&user, userID).Error; err == nil && user.OauthProvider == provider {
+	if err := database.DB.First(&user, userID).Error; err == nil &&
+		user.OauthProvider == binding.Provider &&
+		(user.OauthOpenID == "" || user.OauthOpenID == binding.OpenID) {
 		user.OauthProvider = ""
 		user.OauthOpenID = ""
 		user.OauthAvatar = ""

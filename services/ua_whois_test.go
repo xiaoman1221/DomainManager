@@ -13,6 +13,8 @@ func TestIsPPUADomain(t *testing.T) {
 	}{
 		{"example.pp.ua", true},
 		{"test.PP.UA", true},
+		{"example.pp.ua.", true},
+		{".pp.ua", false},
 		{"pp.ua", false},
 		{"example.com", false},
 		{"example.com.ua", false},
@@ -42,6 +44,8 @@ url:              http://drs.ua
 country:          UA
 person:           not published
 e-mail:           not published
+created:          2015-05-05 00:00:00+02
+modified:         2016-06-06 00:00:00+02
 `
 	info := parseUaWhois("test.pp.ua", raw)
 	if info.Registrar != "ua.drs" {

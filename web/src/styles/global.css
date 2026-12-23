@@ -83,6 +83,7 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  min-width: 0;
 }
 
 .panel-head {
@@ -170,10 +171,6 @@ body {
   color: var(--text-3);
 }
 
-.mono {
-  font-family: var(--mono);
-}
-
 .mb-16 {
   margin-bottom: 16px;
 }
@@ -184,18 +181,6 @@ body {
 
 .flex {
   display: flex;
-}
-
-.items-center {
-  align-items: center;
-}
-
-.gap-8 {
-  gap: 8px;
-}
-
-.gap-12 {
-  gap: 12px;
 }
 
 .text-ellipsis {
@@ -356,31 +341,6 @@ body {
   justify-content: center;
   padding: 48px 40px;
   background: var(--bg);
-}
-
-.auth-card {
-  width: 100%;
-  max-width: 380px;
-}
-
-.auth-card h2 {
-  font-size: 22px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-  margin: 0 0 6px;
-}
-
-.auth-card .sub {
-  color: var(--text-2);
-  font-size: 13px;
-  margin-bottom: 28px;
-}
-
-.auth-alt {
-  margin-top: 20px;
-  text-align: center;
-  font-size: 13px;
-  color: var(--text-2);
 }
 
 @media (max-width: 900px) {
@@ -752,6 +712,15 @@ body {
   grid-template-columns: repeat(4, 1fr);
 }
 
+.stats-grid-4 > .stat-cell {
+  padding: 18px 24px;
+  border-right: 1px solid var(--border);
+}
+
+.stats-grid-4 > .stat-cell:last-child {
+  border-right: none;
+}
+
 .batch-bar {
   flex-wrap: wrap;
 }
@@ -772,6 +741,11 @@ body {
 @media (max-width: 768px) {
   .page {
     padding: 20px 16px 40px;
+    overflow-x: hidden;
+  }
+
+  .panel {
+    max-width: 100%;
   }
 
   .page-head {
@@ -823,8 +797,11 @@ body {
     grid-template-columns: repeat(2, 1fr);
   }
 
-  .stats-grid-4 > div:nth-child(3) {
-    border-left: none !important;
+  .stats-grid-4 > .stat-cell:nth-child(2n) {
+    border-right: none;
+  }
+
+  .stats-grid-4 > .stat-cell:nth-child(n + 3) {
     border-top: 1px solid var(--border);
   }
 
@@ -907,23 +884,6 @@ td.tbl-first {
 /* notifications: inset the tab content so tables keep left breathing room */
 .notifications-panel .ant-tabs-content-holder {
   padding: 8px 16px 16px;
-}
-
-/* ---------- table panel: adapt to available width ---------- */
-.panel {
-  min-width: 0;
-}
-
-/* ensure the panel never pushes the page wider than the viewport on mobile;
-   horizontal scrolling stays inside the table itself */
-@media (max-width: 768px) {
-  .page {
-    overflow-x: hidden;
-  }
-
-  .panel {
-    max-width: 100%;
-  }
 }
 
 /* ---------- global toast (antd message): light gray box, dark text ---------- */

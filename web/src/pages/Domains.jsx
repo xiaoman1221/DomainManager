@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Table, Input, Select, Button, Popover, Checkbox, Space, Tag, Switch,
   Modal, Form, DatePicker, InputNumber, Tabs, Descriptions, Upload,
-  Popconfirm, Empty, Tooltip, Progress,
+  Popconfirm, Empty, Tooltip, Progress, Spin,
 } from 'antd'
 import {
   SearchOutlined, SettingOutlined, DownloadOutlined, UploadOutlined,
@@ -45,6 +45,13 @@ const COLUMN_DEFS = [
   { key: 'price', label: '续费价格', default: true },
 ]
 
+function defaultColumnPrefs() {
+  return COLUMN_DEFS.reduce((acc, c) => {
+    acc[c.key] = c.default
+    return acc
+  }, {})
+}
+
 function loadColumnPrefs() {
   try {
     const saved = JSON.parse(localStorage.getItem('dm_domain_columns') || '{}')
@@ -53,7 +60,7 @@ function loadColumnPrefs() {
       return acc
     }, {})
   } catch {
-    return {}
+    return defaultColumnPrefs()
   }
 }
 
@@ -87,6 +94,7 @@ export default function Domains() {
   const [detailTab, setDetailTab] = useState('basic')
   const [refreshingDetail, setRefreshingDetail] = useState(false)
   const fetchSeq = useRef(0)
+  const detailSeq = useRef(0)
 
   // edit dialog
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -95,24 +103,24 @@ export default function Domains() {
   const [submitLoading, setSubmitLoading] = useState(false)
 
   const fetchDomains = useCallback(
-    async (overrides = {}) => {
+    async () => {
       const seq = ++fetchSeq.current
       setLoading(true)
       try {
         const q = {
-          page: overrides.page ?? page,
+          page,
           page_size: 20,
-          sort_by: overrides.sortBy ?? sortBy,
-          sort_order: overrides.sortOrder ?? sortOrder,
+          sort_by: sortBy,
+          sort_order: sortOrder,
         }
-        const kw = overrides.keyword !== undefined ? overrides.keyword : keyword
-        const st = overrides.status !== undefined ? overrides.status : statusFilter
-        if (kw) q.keyword = kw
-        if (st) q.status = st
+        if (keyword) q.keyword = keyword
+        if (statusFilter) q.status = statusFilter
         const res = await api.getDomains(q)
         if (seq !== fetchSeq.current) return
         setDomains(res.data || [])
         setTotal(res.total || 0)
+      } catch {
+        /* interceptor */
       } finally {
         if (seq === fetchSeq.current) setLoading(false)
       }
@@ -183,9 +191,17 @@ export default function Domains() {
   }
 
   const handleDelete = async (id) => {
-    await api.deleteDomain(id)
-    notify('success', '域名已删除')
-    fetchDomains()
+    try {
+      await api.deleteDomain(id)
+      notify('success', '域名已删除')
+      if (domains.length <= 1 && page > 1) {
+        setPage((p) => Math.max(1, p - 1))
+      } else {
+        fetchDomains()
+      }
+    } catch {
+      /* interceptor */
+    }
   }
 
   // ---- dialog ----
@@ -210,7 +226,12 @@ export default function Domains() {
   }
 
   const handleSubmit = async () => {
-    const values = await form.validateFields()
+    let values
+    try {
+      values = await form.validateFields()
+    } catch {
+      return
+    }
     setSubmitLoading(true)
     try {
       const payload = {
@@ -241,27 +262,38 @@ export default function Domains() {
   }
 
   // ---- detail modal ----
+  const closeDetail = () => {
+    detailSeq.current++
+    setDetail(null)
+    setDetailLoading(false)
+  }
+
   const openDetail = async (row) => {
+    const seq = ++detailSeq.current
     setDetail({ ...row })
     setDetailTab('basic')
     setDetailLoading(true)
     try {
       const fresh = await api.getDomain(row.id)
+      if (seq !== detailSeq.current) return
       setDetail(fresh)
     } catch {
+      if (seq !== detailSeq.current) return
       setDetail({ ...row })
     } finally {
-      setDetailLoading(false)
+      if (seq === detailSeq.current) setDetailLoading(false)
     }
   }
 
   const refreshDetail = async () => {
     if (!detail) return
+    const targetId = detail.id
     setRefreshingDetail(true)
     try {
-      const res = await api.refreshDomainInfo(detail.id)
+      const res = await api.refreshDomainInfo(targetId)
       const d = res.domain || res
-      setDetail((prev) => ({ ...prev, ...d }))
+      setDetail((prev) => (prev && prev.id === targetId ? { ...prev, ...d } : prev))
+      setDomains((list) => list.map((x) => (x.id === targetId ? { ...x, ...d } : x)))
       const errors = [res.whois_error, res.icp_error].filter(Boolean)
       if (errors.length) notify('warning', errors.join('；'))
       else notify('success', 'WHOIS / ICP 已刷新')
@@ -328,32 +360,54 @@ export default function Domains() {
   }
 
   const handleBatchPrice = async () => {
-    const { ok, fail } = await runBatch('批量查价', selectedRowKeys, async (id) => {
-      const res = await api.queryRenewalPrice(id)
-      return !(res.price > 0 || res.source === 'free')
-    })
-    notify(fail ? 'warning' : 'success', `批量查价完成：成功 ${ok}，失败 ${fail}`)
-    fetchDomains()
+    const ids = [...selectedRowKeys]
+    setBatchLoading(true)
+    try {
+      const res = await api.batchQueryRenewalPrice(ids)
+      const list = res.data || []
+      const ok = list.filter((x) => x.price > 0 || x.source === 'free').length
+      const fail = list.length - ok
+      notify(fail ? 'warning' : 'success', `批量查价完成：成功 ${ok}，失败 ${fail}`)
+      fetchDomains()
+    } catch {
+      /* interceptor */
+    } finally {
+      setBatchLoading(false)
+    }
   }
 
   const handleBatchToggle = async (field, value) => {
-    const { fail } = await runBatch('批量更新', selectedRowKeys, async (id) => {
-      await api.updateDomain(id, { [field]: value })
-      return false
-    })
-    notify(fail ? 'warning' : 'success', fail ? `已更新 ${selectedRowKeys.length - fail} 个，失败 ${fail} 个` : `已更新 ${selectedRowKeys.length} 个域名`)
-    fetchDomains()
+    const ids = [...selectedRowKeys]
+    setBatchLoading(true)
+    try {
+      await api.batchUpdateDomains(ids, { [field]: value })
+      notify('success', `已更新 ${ids.length} 个域名`)
+      fetchDomains()
+    } catch {
+      /* interceptor */
+    } finally {
+      setBatchLoading(false)
+    }
   }
 
   const handleBatchDelete = async () => {
     const ids = [...selectedRowKeys]
-    const { ok, fail } = await runBatch('批量删除', ids, async (id) => {
-      await api.deleteDomain(id)
-      return false
-    })
-    setSelectedRowKeys([])
-    notify(fail ? 'warning' : 'success', `已删除 ${ok} 个域名${fail ? `，失败 ${fail} 个` : ''}`)
-    fetchDomains()
+    setBatchLoading(true)
+    try {
+      const res = await api.batchDeleteDomains(ids)
+      const deleted = res.deleted ?? ids.length
+      setSelectedRowKeys([])
+      notify('success', `已删除 ${deleted} 个域名`)
+      if (domains.length <= deleted && page > 1) {
+        setPage((p) => Math.max(1, p - 1))
+      } else {
+        fetchDomains()
+      }
+    } catch {
+      /* interceptor */
+    } finally {
+      setBatchLoading(false)
+    }
   }
 
   const onTableChange = (pagination, _filters, sorter, extra) => {
@@ -386,12 +440,12 @@ export default function Domains() {
     if (col('name')) s += domainWidth
     if (col('days')) s += COL_WIDTHS.days
     if (col('expiry')) s += COL_WIDTHS.expiry
+    if (col('tags')) s += COL_WIDTHS.tags
     if (col('icp')) s += COL_WIDTHS.icp
     if (col('price')) s += COL_WIDTHS.price
     if (!isMobile) {
       if (col('cert')) s += COL_WIDTHS.cert
       if (col('group')) s += COL_WIDTHS.group
-      if (col('tags')) s += COL_WIDTHS.tags
       if (col('note')) s += COL_WIDTHS.note
       if (col('org')) s += COL_WIDTHS.org
       if (col('update_icp')) s += COL_WIDTHS.updateIcp
@@ -715,14 +769,14 @@ export default function Domains() {
       <Modal
         title={detail ? `${detail.name} — 详细信息` : ''}
         open={!!detail}
-        onCancel={() => setDetail(null)}
+        onCancel={closeDetail}
         footer={null}
         width={isMobile ? '100%' : 920}
         destroyOnClose
         styles={{ body: { maxHeight: '72vh', overflowY: 'auto' } }}
       >
         {detail && (
-          <>
+          <Spin spinning={detailLoading}>
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
               <Button size="small" icon={<ReloadOutlined />} loading={refreshingDetail} onClick={refreshDetail}>
                 刷新 WHOIS / ICP
@@ -807,7 +861,7 @@ export default function Domains() {
                 children: <div className="raw-data">{detail.whois_raw || '暂无原始 WHOIS 数据'}</div>,
               },
             ]} />
-          </>
+          </Spin>
         )}
       </Modal>
 

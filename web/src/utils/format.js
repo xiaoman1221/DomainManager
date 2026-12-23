@@ -7,7 +7,9 @@ export const fmtUpdated = (v) => (v ? dayjs(v).format('YYYY-MM-DD HH:mm') : '未
 // Whole days remaining; negative when past expiry. null when unknown.
 export function calcDays(dateStr) {
   if (!dateStr) return null
-  const expiry = dayjs(dateStr).startOf('day')
+  const parsed = dayjs(dateStr)
+  if (!parsed.isValid()) return null
+  const expiry = parsed.startOf('day')
   const today = dayjs().startOf('day')
   return expiry.diff(today, 'day')
 }

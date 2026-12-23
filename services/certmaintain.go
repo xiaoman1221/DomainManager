@@ -2,12 +2,15 @@ package services
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"strings"
 	"time"
 
 	"DomainManager/database"
 	"DomainManager/models"
+
+	"gorm.io/gorm"
 )
 
 const (
@@ -144,6 +147,9 @@ func saveSetting(key, value string) error {
 		setting.Value = value
 		return database.DB.Save(&setting).Error
 	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
 	setting = models.SystemSetting{Key: key, Value: value}
 	return database.DB.Create(&setting).Error
 }
@@ -206,15 +212,21 @@ func certDedupeKey(cert models.Certificate, mode string) string {
 	case "certimate":
 		return strings.TrimSpace(cert.CertimateID)
 	default:
-		domain := normalizeCertName(cert.Domain)
+		// Certificates with a serial number are uniquely identified by serial
+		// in pass 1; never collapse two certs with distinct serials (e.g. RSA +
+		// ECDSA dual certs or apex + wildcard) by heuristic fingerprint.
+		if strings.TrimSpace(cert.SerialNumber) != "" || cert.NotAfter == nil {
+			return ""
+		}
+		domain := strings.ToLower(strings.TrimSpace(cert.Domain))
+		domain = strings.TrimPrefix(domain, "dns:")
+		domain = strings.Trim(domain, ".")
 		if domain == "" {
 			return ""
 		}
-		day := ""
-		if cert.NotAfter != nil {
-			day = cert.NotAfter.In(time.Local).Format("2006-01-02")
-		}
-		return domain + "|" + strings.ToLower(strings.TrimSpace(cert.Issuer)) + "|" + day
+		day := cert.NotAfter.In(time.Local).Format("2006-01-02")
+		alg := strings.ToLower(strings.TrimSpace(cert.KeyAlgorithm))
+		return domain + "|" + strings.ToLower(strings.TrimSpace(cert.Issuer)) + "|" + alg + "|" + day
 	}
 }
 

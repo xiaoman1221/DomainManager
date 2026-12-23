@@ -55,12 +55,8 @@ type oauthGoResponse struct {
 	Data    json.RawMessage `json:"data"`
 }
 
-func oauthGoEnabled() bool {
-	return config.AppConfig.OauthGoEnabled
-}
-
 func oauthGoBaseURL() string {
-	return config.AppConfig.OauthGoBaseURL
+	return config.Snapshot().OauthGoBaseURL
 }
 
 // oauthGoSign computes the signature required by the OauthGo REST API:
@@ -84,14 +80,14 @@ func oauthGoSign(params map[string]string) string {
 		b.WriteString(params[k])
 	}
 	b.WriteString("&key=")
-	b.WriteString(config.AppConfig.OauthGoAppKey)
+	b.WriteString(config.Snapshot().OauthGoAppKey)
 
 	sum := md5.Sum([]byte(b.String()))
 	return hex.EncodeToString(sum[:])
 }
 
 func oauthGoPost(path string, payload map[string]string) (*oauthGoResponse, error) {
-	if !oauthGoEnabled() {
+	if !OauthGoEnabled() {
 		return nil, ErrOauthGoNotConfigured
 	}
 
@@ -103,7 +99,7 @@ func oauthGoPost(path string, payload map[string]string) (*oauthGoResponse, erro
 	client := &http.Client{Timeout: oauthGoTimeout}
 	resp, err := client.Post(oauthGoBaseURL()+path, "application/json", bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("failed to call OauthGo: %w", err)
+		return nil, fmt.Errorf("failed to call OauthGo: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -124,19 +120,19 @@ func oauthGoPost(path string, payload map[string]string) (*oauthGoResponse, erro
 
 // OauthGoEnabled reports whether OauthGo is configured.
 func OauthGoEnabled() bool {
-	return oauthGoEnabled()
+	return config.Snapshot().OauthGoEnabled
 }
 
 // OauthGoProviders returns the list of enabled login channels.
 func OauthGoProviders() ([]OauthGoProvider, error) {
-	if !oauthGoEnabled() {
+	if !OauthGoEnabled() {
 		return nil, ErrOauthGoNotConfigured
 	}
 
 	client := &http.Client{Timeout: oauthGoTimeout}
 	resp, err := client.Get(oauthGoBaseURL() + "/api/oauth/providers")
 	if err != nil {
-		return nil, fmt.Errorf("failed to call OauthGo: %w", err)
+		return nil, fmt.Errorf("failed to call OauthGo: %w", sanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -168,9 +164,10 @@ func OauthGoProviders() ([]OauthGoProvider, error) {
 
 // OauthGoLoginURL requests a third-party authorization URL for the given type.
 func OauthGoLoginURL(loginType, redirectURI, state string) (string, error) {
+	snap := config.Snapshot()
 	body := map[string]string{
-		"appid":        config.AppConfig.OauthGoAppID,
-		"appkey":       config.AppConfig.OauthGoAppKey,
+		"appid":        snap.OauthGoAppID,
+		"appkey":       snap.OauthGoAppKey,
 		"type":         loginType,
 		"redirect_uri": redirectURI,
 	}
@@ -200,7 +197,7 @@ func OauthGoLoginURL(loginType, redirectURI, state string) (string, error) {
 // OauthGoUserInfo exchanges a one-time code for the third-party user profile.
 func OauthGoUserInfo(loginType, code string) (*OauthGoProfile, error) {
 	params := map[string]string{
-		"appid": config.AppConfig.OauthGoAppID,
+		"appid": config.Snapshot().OauthGoAppID,
 		"type":  loginType,
 		"code":  code,
 	}

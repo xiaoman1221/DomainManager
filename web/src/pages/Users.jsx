@@ -12,7 +12,7 @@ import { fmtDateTime } from '../utils/format'
 import { useIsMobile } from '../utils/useIsMobile'
 
 export default function Users() {
-  const { user: me, applyAuth } = useAuth()
+  const { user: me, applyAuth, fetchProfile } = useAuth()
   const isMobile = useIsMobile()
 
   const [users, setUsers] = useState([])
@@ -53,13 +53,20 @@ export default function Users() {
   }
 
   const handleSave = async () => {
-    const values = await editForm.validateFields()
+    let values
+    try {
+      values = await editForm.validateFields()
+    } catch {
+      return
+    }
     setSaving(true)
     try {
       await api.updateUser(editUser.id, values)
       notify('success', '用户已更新')
+      const editedSelf = editUser.id === me?.id
       setEditUser(null)
       fetchUsers()
+      if (editedSelf) fetchProfile()
     } catch {
       /* interceptor */
     } finally {
@@ -83,7 +90,12 @@ export default function Users() {
   }
 
   const handleReset = async () => {
-    const values = await resetForm.validateFields()
+    let values
+    try {
+      values = await resetForm.validateFields()
+    } catch {
+      return
+    }
     setResetting(true)
     try {
       const res = await api.adminUpdatePassword(editUser.id, { password: values.password })

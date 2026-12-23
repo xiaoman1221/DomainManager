@@ -14,14 +14,14 @@ func TestNewRegistrarClientNoProxy(t *testing.T) {
 	config.AppConfig = &config.Config{ProxyURL: "http://127.0.0.1:7890", DBSettings: map[string]string{}}
 
 	// Without UseProxy the client is plain (no proxy transport).
-	c := NewRegistrarClient(models.Registrar{UseProxy: false}, 15)
+	c := NewRegistrarClient(models.Registrar{UseProxy: false}, 15*time.Second)
 	if c.Transport != nil {
 		t.Fatalf("unexpected transport: %+v", c.Transport)
 	}
 
 	// UseProxy with an empty system proxy also stays direct.
 	config.AppConfig.ProxyURL = ""
-	c = NewRegistrarClient(models.Registrar{UseProxy: true}, 15)
+	c = NewRegistrarClient(models.Registrar{UseProxy: true}, 15*time.Second)
 	if c.Transport != nil {
 		t.Fatal("expected direct client when no proxy is configured")
 	}
@@ -30,7 +30,7 @@ func TestNewRegistrarClientNoProxy(t *testing.T) {
 func TestNewRegistrarClientProxy(t *testing.T) {
 	config.AppConfig = &config.Config{ProxyURL: "http://127.0.0.1:7890", DBSettings: map[string]string{}}
 
-	c := NewRegistrarClient(models.Registrar{UseProxy: true}, 15)
+	c := NewRegistrarClient(models.Registrar{UseProxy: true}, 15*time.Second)
 	if c.Transport == nil {
 		t.Fatal("expected a proxy transport")
 	}
