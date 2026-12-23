@@ -3,6 +3,10 @@
 .vscode
 *.exe
 *.db
+*.db-wal
+*.db-shm
+.mimosa
+web/src/.mimosa
 web/node_modules
 web/dist
 web/.vite
